@@ -55,8 +55,8 @@ private:
     };
     void final_temperature_nodes(std::span<const double> T, std::span<double> node_T,
                                  DdmFields* ddm) const;
-    [[nodiscard]] Eigen::VectorXd solve_initial_temperature(Eigen::MatrixXd* jacobian,
-                                                            double& sensitivity_s) const;
+    [[nodiscard]] Eigen::VectorXd solve_initial_state(std::span<double> I, DdmFields* ddm,
+                                                      BasinTimings& timings) const;
     [[nodiscard]] BasinForwardResult solve(const BasinObserver& observe, bool configuration_output,
                                            DdmFields* ddm = nullptr) const;
 
@@ -80,6 +80,8 @@ private:
     ColGrid final_grid_;
     ColGrid initial_grid_;
     ColTransferOperator initial_transfer_;
+    ColTransferOperator initial_maturity_transfer_;
+    std::vector<double> initial_deposition_times_;
     BasinParameterSpace parameter_space_;
     bool use_parameterized_flux_ = false;
 };
