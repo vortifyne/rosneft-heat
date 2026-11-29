@@ -67,13 +67,14 @@ class FluxPlot(pg.PlotWidget):
         elif event.button() == QtCore.Qt.LeftButton:
             if hit:
                 self.select(index)
-                if self.edit_values:
+                if self.edit_values or self.edit_ages:
                     self.drag_index = index
             elif self.edit_ages and self.ages[-1] < point.x() < self.ages[0]:
                 index = np.searchsorted(-self.ages, -point.x())
                 if self.ages[index] != point.x():
                     self.ages = np.insert(self.ages, index, point.x())
-                    self.flux = np.insert(self.flux, index, point.y())
+                    flux = point.y() if self.edit_values else self.flux[0]
+                    self.flux = np.insert(self.flux, index, flux)
                     self.drag_index = index
                     self.redraw()
                     self.select(index)
@@ -87,7 +88,8 @@ class FluxPlot(pg.PlotWidget):
         if (self.edit_ages and 0 < index < len(self.ages) - 1
                 and self.ages[index - 1] > point.x() > self.ages[index + 1]):
             self.ages[index] = point.x()
-        self.flux[index] = np.clip(point.y(), *self.viewRange()[1])
+        if self.edit_values:
+            self.flux[index] = np.clip(point.y(), *self.viewRange()[1])
         self.redraw()
         event.accept()
 
@@ -102,13 +104,13 @@ class CoordinateField(QtWidgets.QDoubleSpinBox):
     def __init__(self):
         super().__init__()
         self.setLocale(QtCore.QLocale.c())
-        self.setDecimals(14)
+        self.setDecimals(4)
         self.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
         self.setKeyboardTracking(False)
         self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
 
     def textFromValue(self, value):
-        return np.format_float_positional(value, trim='-')
+        return f'{value:.4f}'.rstrip('0').rstrip('.')
 
 
 class FluxDialog(QtWidgets.QDialog):
@@ -119,6 +121,8 @@ class FluxDialog(QtWidgets.QDialog):
         self.ages = ages
         self.custom = settings.custom or ((ages[0], 75.), (ages[-1], 75.))
         self.manual = dict(settings.manual)
+        if settings.custom and settings.custom_mode and settings.manual_mode:
+            self.manual.setdefault(True, settings.custom)
         layout = QtWidgets.QVBoxLayout(self)
         self.setStyleSheet("""
             QLineEdit#constantFlux, QDoubleSpinBox {
@@ -136,8 +140,8 @@ class FluxDialog(QtWidgets.QDialog):
         sidebar = QtWidgets.QVBoxLayout(tree)
         sidebar.setContentsMargins(0, 0, 0, 0)
         charts = QtWidgets.QWidget()
-        panels = QtWidgets.QHBoxLayout(charts)
-        panels.setContentsMargins(0, 0, 0, 0)
+        panel = QtWidgets.QVBoxLayout(charts)
+        panel.setContentsMargins(0, 0, 0, 0)
         self.splitter.addWidget(tree)
         self.splitter.addWidget(charts)
         self.splitter.setStretchFactor(1, 1)
@@ -147,9 +151,6 @@ class FluxDialog(QtWidgets.QDialog):
         self.nodes.setMinimumWidth(85)
         self.nodes.setStyleSheet('QListWidget::item:selected { border: 1px solid #51c6ff; color: white; }')
         sidebar.addWidget(self.nodes)
-        self.coordinates = {}
-        self.fields = {}
-        self.hints = {}
         self.parameter_mode = QtWidgets.QComboBox()
         self.parameter_mode.addItems(['Configuration ages', 'Custom knots'])
         self.parameter_mode.setCurrentIndex(int(settings.custom_mode))
@@ -158,47 +159,31 @@ class FluxDialog(QtWidgets.QDialog):
         self.initial_mode.setCurrentIndex(int(settings.manual_mode))
         self.constant = QtWidgets.QLineEdit(settings.constant)
         self.constant.setObjectName('constantFlux')
-        self.left = FluxPlot(self.custom, True)
-        self.right = FluxPlot(self.custom, False)
-        for title, mode, plot, hint in (
-                ('Flux parameterization', self.parameter_mode, self.left,
-                 'Click to select. In custom mode, click to add or right-click to remove.'),
-                ('Initial heat flux', self.initial_mode, self.right,
-                 'In manual mode, drag a knot vertically to set its flux.')):
-            panel = QtWidgets.QVBoxLayout()
-            panels.addLayout(panel, 1)
-
-            row = QtWidgets.QHBoxLayout()
-            row.addWidget(QtWidgets.QLabel(title))
-            row.addWidget(mode, 1)
-            if plot is self.right:
-                row.addWidget(self.constant, 1)
-            panel.addLayout(row)
-            label = QtWidgets.QLabel(hint)
-            label.setWordWrap(True)
-            self.hints[plot] = label
-            panel.addWidget(label)
-            panel.addWidget(plot, 1)
-            coordinates = QtWidgets.QWidget()
-            policy = coordinates.sizePolicy()
-            policy.setRetainSizeWhenHidden(True)
-            coordinates.setSizePolicy(policy)
-            fields = QtWidgets.QFormLayout(coordinates)
-            fields.setContentsMargins(0, 0, 0, 0)
-            fields.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
-            flux, age = CoordinateField(), CoordinateField()
-            flux.setRange(-1e100, 1e100)
-            age.setRange(ages[-1], ages[0])
-            fields.addRow('Flux (mW/m²)', flux)
-            fields.addRow('Age (Ma)', age)
-            flux.valueChanged.connect(lambda value, p=plot: self.edit_coordinate(p, False, value))
-            age.valueChanged.connect(lambda value, p=plot: self.edit_coordinate(p, True, value))
-            self.fields[plot] = flux, age
-            self.coordinates[plot] = coordinates
-            panel.addWidget(coordinates)
-            if plot is self.right:
-                self.right_spacer = QtWidgets.QWidget()
-                panel.addWidget(self.right_spacer, 1)
+        controls = QtWidgets.QHBoxLayout()
+        for title, mode in (('Flux parameterization', self.parameter_mode),
+                            ('Initial heat flux', self.initial_mode)):
+            controls.addWidget(QtWidgets.QLabel(title))
+            controls.addWidget(mode, 1)
+        controls.addWidget(self.constant, 1)
+        panel.addLayout(controls)
+        self.hint = QtWidgets.QLabel()
+        self.hint.setWordWrap(True)
+        panel.addWidget(self.hint)
+        self.plot = FluxPlot(self.custom, settings.custom_mode)
+        panel.addWidget(self.plot, 1)
+        self.coordinates = QtWidgets.QWidget()
+        policy = self.coordinates.sizePolicy()
+        policy.setRetainSizeWhenHidden(True)
+        self.coordinates.setSizePolicy(policy)
+        fields = QtWidgets.QFormLayout(self.coordinates)
+        fields.setContentsMargins(0, 0, 0, 0)
+        fields.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+        self.flux_field, self.age_field = CoordinateField(), CoordinateField()
+        self.flux_field.setRange(-1e100, 1e100)
+        self.age_field.setRange(ages[-1], ages[0])
+        fields.addRow('Flux (mW/m²)', self.flux_field)
+        fields.addRow('Age (Ma)', self.age_field)
+        panel.addWidget(self.coordinates)
         self.message = QtWidgets.QLabel()
         layout.addWidget(self.message)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel)
@@ -208,116 +193,131 @@ class FluxDialog(QtWidgets.QDialog):
         layout.addWidget(self.buttons)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        self.left.selected.connect(self.select_node)
-        self.right.selected.connect(self.select_node)
+        self.plot.selected.connect(self.select_node)
         self.nodes.currentRowChanged.connect(self.select_node)
-        self.left.changed.connect(self.update_right)
-        self.right.changed.connect(self.right_edited)
-        self.parameter_mode.currentIndexChanged.connect(self.update_left)
-        self.initial_mode.currentIndexChanged.connect(self.update_right)
-        self.constant.textChanged.connect(self.update_right)
-        self.update_left()
+        self.plot.changed.connect(self.curve_edited)
+        self.parameter_mode.currentIndexChanged.connect(self.change_parameterization)
+        self.initial_mode.currentIndexChanged.connect(self.refresh_curve)
+        self.constant.textChanged.connect(self.refresh_curve)
+        self.flux_field.valueChanged.connect(self.edit_flux)
+        self.age_field.valueChanged.connect(self.edit_age)
+        self.refresh_curve()
 
-    def update_left(self):
-        custom = bool(self.parameter_mode.currentIndex())
-        knots = self.custom if custom else tuple((age, 75.) for age in self.ages)
-        self.left.ages, self.left.flux = np.array(knots).T.copy()
-        self.left.edit_values = self.left.edit_ages = custom
-        self.left.select(-1)
-        self.left.redraw()
+    def change_parameterization(self):
+        self.plot.selected_index = -1
+        self.refresh_curve()
 
-    def update_right(self):
-        custom = bool(self.parameter_mode.currentIndex())
-        ages = self.left.ages
-        if custom:
-            self.custom = tuple(zip(ages.tolist(), self.left.flux.tolist()))
-        manual_mode = bool(self.initial_mode.currentIndex())
-        self.constant.setVisible(not manual_mode)
-        self.right.setVisible(manual_mode)
-        self.right_spacer.setVisible(not manual_mode)
-        self.hints[self.right].setVisible(manual_mode)
-        self.hints[self.left].setVisible(custom)
-        self.right.edit_values = manual_mode
-        self.right.ages = ages.copy()
-        saved = self.manual.get(custom)
-        if saved:
-            old_ages, old_flux = np.asarray(saved).T
-            if len(ages) == len(old_ages):
-                manual_flux = old_flux
+    def refresh_curve(self):
+        plot = self.plot
+        plot.edit_ages = bool(self.parameter_mode.currentIndex())
+        plot.edit_values = bool(self.initial_mode.currentIndex())
+        self.constant.setVisible(not plot.edit_values)
+        try:
+            constant = float(self.constant.text())
+        except ValueError:
+            constant = np.nan
+
+        ages = [age for age, _ in self.custom] if plot.edit_ages else self.ages
+        plot.ages = np.array(ages, dtype=float)
+
+        if plot.edit_values:
+            saved = self.manual.get(plot.edit_ages)
+
+            if saved is not None:
+                plot.flux = np.array([flux for _, flux in saved], dtype=float)
             else:
-                manual_flux = np.interp(ages, old_ages[::-1], old_flux[::-1])
-            # Keep the manual draft on the current knots even while Constant is shown.
-            self.manual[custom] = tuple(zip(ages.tolist(), manual_flux.tolist()))
+                plot.flux = np.full(len(ages), constant if np.isfinite(constant) else 75.)
         else:
-            manual_flux = self.left.flux
-        if manual_mode:
-            self.right.flux = manual_flux.copy()
+            plot.flux = np.full(len(ages), constant)
+        if plot.edit_ages:
+            hint = 'Click to add a knot, right-click to remove it. Endpoint ages are fixed.'
+            hint += ' Drag to change age and flux.' if plot.edit_values else ' Drag horizontally to change age.'
         else:
-            try:
-                value = float(self.constant.text())
-            except ValueError:
-                value = float('nan')
-            self.right.flux = np.full(len(ages), value)
-        if manual_mode:
-            with QtCore.QSignalBlocker(self.right):
-                self.right.redraw()
-        if self.nodes.count() != len(ages):
+            hint = 'Configuration ages are fixed.'
+
+            if plot.edit_values:
+                hint += ' Drag vertically to change flux.'
+
+        self.hint.setText(hint)
+
+        with QtCore.QSignalBlocker(plot):
+            plot.redraw()
+
+        self.update_controls()
+
+    def curve_edited(self):
+        plot = self.plot
+        knots = tuple(zip(plot.ages.tolist(), plot.flux.tolist()))
+
+        if plot.edit_ages:
+            self.custom = knots
+            # Move the manual draft with its knots when editing ages in "constant" mode
+            if not plot.edit_values and True in self.manual:
+                old_ages, old_flux = np.asarray(self.manual[True]).T
+
+                if len(old_ages) != len(knots):
+                    old_flux = np.interp(plot.ages, old_ages[::-1], old_flux[::-1])
+
+                self.manual[True] = tuple(zip(plot.ages.tolist(), old_flux.tolist()))
+        if plot.edit_values:
+            self.manual[plot.edit_ages] = knots
+        self.update_controls()
+
+    def update_controls(self):
+        count = len(self.plot.ages)
+        if self.nodes.count() != count:
             with QtCore.QSignalBlocker(self.nodes):
                 self.nodes.clear()
-                self.nodes.addItems(['Left boundary', *(f'Knot {i}' for i in range(1, len(ages)-1)), 'Right boundary'])
-        self.select_node(self.left.selected_index)
+                self.nodes.addItems(['Left boundary', *(f'Knot {i}' for i in range(1, count-1)), 'Right boundary'])
+        self.select_node(self.plot.selected_index)
         self.validate()
 
     def select_node(self, index):
         with QtCore.QSignalBlocker(self.nodes):
             self.nodes.setCurrentRow(index)
-        for plot in (self.left, self.right):
-            plot.highlight(index)
-            selected = 0 <= index < len(plot.ages)
-            self.coordinates[plot].setVisible(selected and (plot is self.left or plot.edit_values))
-            if selected:
-                flux, age = self.fields[plot]
-                flux.setReadOnly(not plot.edit_values)
-                age.setReadOnly(not (plot.edit_ages and 0 < index < len(plot.ages)-1))
-                for field, value in ((age, plot.ages[index]), (flux, plot.flux[index])):
+        plot = self.plot
+        plot.highlight(index)
+        selected = 0 <= index < len(plot.ages)
+        self.coordinates.setVisible(selected)
+        if selected:
+            self.flux_field.setReadOnly(not plot.edit_values)
+            self.age_field.setReadOnly(not (plot.edit_ages and 0 < index < len(plot.ages)-1))
+            for field, value in ((self.age_field, plot.ages[index]), (self.flux_field, plot.flux[index])):
+                with QtCore.QSignalBlocker(field):
                     if np.isfinite(value):
-                        with QtCore.QSignalBlocker(field):
-                            field.setValue(value)
+                        field.setValue(value)
+                    else:
+                        field.clear()
 
-    def edit_coordinate(self, plot, is_age, value):
+    def edit_age(self, value):
+        plot = self.plot
         index = plot.selected_index
-        if index < 0 or not plot.edit_values:
+
+        if not plot.edit_ages or not 0 < index < len(plot.ages)-1:
             return
-        if is_age:
-            ages = self.left.ages
-            if not plot.edit_ages or not 0 < index < len(ages)-1:
-                return
-            if not ages[index-1] > value > ages[index+1]:
-                self.select_node(index)
-                self.message.setText('Age must lie strictly between the adjacent knots.')
-                return
-            ages[index] = value
-            self.left.redraw()
-        else:
-            plot.flux[index] = value
+        if not plot.ages[index-1] > value > plot.ages[index+1]:
+            self.select_node(index)
+            self.message.setText('Age must lie strictly between the adjacent knots.')
+            return
+
+        plot.ages[index] = value
+        plot.redraw()
+
+    def edit_flux(self, value):
+        plot = self.plot
+
+        if plot.edit_values and plot.selected_index >= 0:
+            plot.flux[plot.selected_index] = value
             plot.redraw()
-
-    @staticmethod
-    def curve(plot):
-        return tuple(zip(plot.ages.tolist(), plot.flux.tolist()))
-
-    def right_edited(self):
-        self.manual[bool(self.parameter_mode.currentIndex())] = self.curve(self.right)
-        self.select_node(self.right.selected_index)
-        self.validate()
 
     def validate(self):
         try:
-            validate_knots(self.right.ages, self.right.flux)
+            validate_knots(self.plot.ages, self.plot.flux)
             error = ''
         except ValueError as exc:
             error = str(exc)
-        self.message.setText(error or f'{len(self.right.ages)} knots')
+
+        self.message.setText(error or f'{len(self.plot.ages)} knots')
         self.buttons.button(QtWidgets.QDialogButtonBox.Save).setEnabled(not error)
         return not error
 
@@ -326,10 +326,14 @@ class FluxDialog(QtWidgets.QDialog):
             super().accept()
 
     def settings(self):
+        manual = dict(self.manual)
+        if self.plot.edit_values:
+            manual[self.plot.edit_ages] = tuple(zip(self.plot.ages.tolist(), self.plot.flux.tolist()))
+
         return FluxSettings(
             constant=self.constant.text(),
             custom_mode=bool(self.parameter_mode.currentIndex()),
             manual_mode=bool(self.initial_mode.currentIndex()),
             custom=self.custom,
-            manual=self.manual,
+            manual=manual,
         )

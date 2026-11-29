@@ -477,7 +477,7 @@ class BasinViewer(QtWidgets.QWidget):
         self.btn_prev.clicked.connect(self._prev_time)
         toolbar.addWidget(self.btn_prev)
 
-        self.time_label = QtWidgets.QLabel('0 Ma')
+        self.time_label = QtWidgets.QLabel('—')
         self.time_label.setAlignment(QtCore.Qt.AlignCenter)
         self.time_label.setMinimumWidth(70)
         font = self.time_label.font()
@@ -505,6 +505,9 @@ class BasinViewer(QtWidgets.QWidget):
         self.btn_burial = QtWidgets.QPushButton('Burial Plot')
         self.btn_burial.clicked.connect(self._show_burial_plot)
         toolbar.addWidget(self.btn_burial)
+        self.frame_status = QtWidgets.QLabel()
+        self.frame_status.setMinimumWidth(self.frame_status.fontMetrics().horizontalAdvance('Отрисовка…'))
+        toolbar.addWidget(self.frame_status)
 
         # ----- Plot -----
         pg.setConfigOptions(
@@ -514,10 +517,6 @@ class BasinViewer(QtWidgets.QWidget):
         )
 
         self.plot_widget = pg.PlotWidget()
-        self._loading_overlay = QtWidgets.QLabel('Отрисовка…', self.plot_widget.viewport())
-        self._loading_overlay.setAlignment(QtCore.Qt.AlignCenter)
-        self._loading_overlay.setStyleSheet('background-color: #1e1e1e; color: #cccccc')
-        self._loading_overlay.hide()
         self.plot_widget.setLabel('bottom', 'X, m')
         self.plot_widget.setLabel('left', 'Depth, m')
         self.plot_widget.invertY(True)
@@ -630,9 +629,6 @@ class BasinViewer(QtWidgets.QWidget):
         self.btn_next.setEnabled(
             self.time_index < len(self.current_times) - 1
         )
-        if self.current_times:
-            t = self.current_times[self.time_index]
-            self.time_label.setText(f'{t:g} Ma')
 
     def _compute_fixed_ranges(self, prop_name):
         """Глобальные диапазоны глубин и значений по ВСЕМ временным шагам."""
@@ -834,7 +830,7 @@ class BasinViewer(QtWidgets.QWidget):
     def _frame_ready(self, key, result, error):
         self._job = None
         if key == self._requested and error:
-            self._loading_overlay.setText(str(error))
+            self.frame_status.setText(str(error))
             return
         if key == self._requested and key not in self._cache:
             self._store_frame(key, result)
@@ -858,14 +854,8 @@ class BasinViewer(QtWidgets.QWidget):
         if key not in self._cache:
             args = (pd_, fr, mode, self._lut_cid, self._lut_rgba)
             if fr.r1 - fr.r0 > 1500 and self.plot_widget.isVisible():
-                self.time_label.setText(f'{self.current_times[k]:g} Ma …')
                 # Keep controls responsive and coalesce rapid clicks to the last requested frame.
-                self._loading_overlay.setGeometry(self.plot_widget.viewport().rect())
-                self._loading_overlay.setText('Отрисовка…')
-                self._loading_overlay.show()
-                self._frame = None
-                self._update_profile()
-                self._set_info('')
+                self.frame_status.setText('Отрисовка…')
                 if self._job is None:
                     widget = self.plot_widget
                     vb = widget.getViewBox()
@@ -881,7 +871,7 @@ class BasinViewer(QtWidgets.QWidget):
             self._store_frame(key, self._prepare_frame(*args, None))
         self._remove_shown()
         self.time_label.setText(f'{self.current_times[k]:g} Ma')
-        self._loading_overlay.hide()
+        self.frame_status.clear()
         self._cache.move_to_end(key)
         items = self._cache[key][0]
         for it in items:

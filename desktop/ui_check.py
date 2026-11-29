@@ -87,8 +87,12 @@ def attach(window, arguments):
                 assert viewer is not None, page[0].log.toPlainText()
                 assert 'Temperature' in viewer.properties
                 if viewer._job is not None:return
-                assert viewer._frame is not None
+                previous = viewer._frame
+                assert previous is not None
                 viewer.time_index=len(viewer.current_times)-1;viewer._update_buttons();viewer._draw()
+                if viewer._job is not None:
+                    assert viewer._frame is previous and viewer.frame_status.text()
+                    assert not viewer.plot_widget.isAncestorOf(viewer.frame_status)
                 viewer.profile_mode.setCurrentIndex(1)
                 phase[0]='forward-frame'
             elif state=='forward-frame':
@@ -128,7 +132,7 @@ def attach(window, arguments):
                 viewer=page[0].viewer.viewer
                 if viewer._job is not None:return
                 assert viewer._frame is viewer._get_pdata('Temperature').frame(len(viewer.current_times)-1)
-                assert viewer._loading_overlay.isHidden()
+                assert not viewer.frame_status.text()
                 save('inverse-viewer.png')
                 assert page[0].flux.initial_knots() is None
                 window.title_bar.back.click();window.open_page('viewer');page[0]=window.pages['viewer']
@@ -168,18 +172,18 @@ def check_flux_run(window, source):
         def edit():
             dialog = app.activeModalWidget()
             try:
-                assert dialog.right.isHidden() and dialog.constant.isVisible()
+                from flux_editor import FluxPlot
+                assert dialog.findChildren(FluxPlot) == [dialog.plot]
+                assert dialog.constant.isVisible()
                 assert dialog.nodes.count() == len(page.flux.ages)
                 dialog.nodes.setCurrentRow(0)
-                assert all(field.isReadOnly() for field in dialog.fields[dialog.left])
+                assert dialog.flux_field.isReadOnly() and dialog.age_field.isReadOnly()
                 dialog.initial_mode.setCurrentIndex(1)
-                assert dialog.fields[dialog.right][1].isReadOnly()
+                assert dialog.age_field.isReadOnly() and not dialog.flux_field.isReadOnly()
                 size = dialog.splitter.sizes()[0]
                 dialog.splitter.moveSplitter(size + 30, 1)
                 assert dialog.splitter.sizes()[0] > size
-                dialog.parameter_mode.setCurrentIndex(1)
-                dialog.initial_mode.setCurrentIndex(1)
-                plot = dialog.left
+                plot = dialog.plot
                 def position(age, flux):
                     return plot.mapFromScene(plot.getViewBox().mapViewToScene(QtCore.QPointF(age, flux)))
                 def drag(i, age, flux):
@@ -194,22 +198,28 @@ def check_flux_run(window, source):
                 age = round(youngest + .573 * (oldest - youngest), 6)
                 button = dialog.buttons.button(QtWidgets.QDialogButtonBox.Save)
                 assert button.isEnabled()  # Equal adjacent fluxes are valid
+                original_ages = plot.ages.copy()
                 drag(0, youngest, 90)
-                drag(-1, oldest, 61)
+                assert (plot.ages == original_ages).all() and plot.flux[0] > 85
+                dialog.initial_mode.setCurrentIndex(0)
+                dialog.constant.setText('80')
+                dialog.parameter_mode.setCurrentIndex(1)
                 QtTest.QTest.mouseClick(plot.viewport(), QtCore.Qt.LeftButton, pos=position(age, 75))
                 assert len(plot.ages) == dialog.nodes.count() == 3
-                assert dialog.nodes.currentRow() == dialog.right.selected_index == 1
-                dialog.nodes.setCurrentRow(0)
-                assert dialog.left.selected_index == dialog.right.selected_index == 0
-                plot = dialog.right
-                before = plot.ages.copy()
-                drag(1, youngest, 98)
+                assert dialog.nodes.currentRow() == plot.selected_index == 1
+                drag(1, age * .9, 61)
+                assert abs(plot.ages[1] - age * .9) < 2 and (plot.flux == 80).all()
+                assert not dialog.age_field.isReadOnly() and dialog.flux_field.isReadOnly()
+                dialog.initial_mode.setCurrentIndex(1)
+                drag(0, youngest, 90)
+                drag(-1, oldest, 61)
+                assert (plot.ages[0], plot.ages[-1]) == (oldest, youngest)
+                drag(1, age, 98)
                 assert not button.isEnabled()
                 dialog.accept()
                 assert dialog.isVisible()
-                drag(1, oldest, 72)
-                assert (before == plot.ages).all()
-                assert dialog.nodes.currentRow() == dialog.left.selected_index == 1
+                drag(1, age, 72)
+                assert abs(plot.ages[1] - age) < 2 and abs(plot.flux[1] - 72) < 1
                 assert button.isEnabled()
                 def enter(field, value):
                     app.processEvents()
@@ -220,22 +230,16 @@ def check_flux_run(window, source):
                     QtTest.QTest.keyClicks(field, str(value))
                     QtTest.QTest.keyClick(field, QtCore.Qt.Key_Return)
 
-                left_flux, left_age = dialog.fields[dialog.left]
-                right_flux, right_age = dialog.fields[dialog.right]
-                enter(left_age, age)
-                assert plot.ages[1] == age
-                exact_age = round(age + .012345, 6)
-                assert right_age.isReadOnly()
-                enter(right_age, exact_age)
-                assert right_age.value() == plot.ages[1] == age
-                enter(left_age, exact_age)
-                assert right_age.value() == exact_age
-                assert dialog.left.ages[1] == plot.ages[1] == exact_age
-                enter(left_flux, 76.125)
-                enter(right_flux, 72.345678)
-                assert dialog.left.flux[1] == 76.125 and plot.flux[1] == 72.345678
-                enter(left_age, oldest)
+                exact_age = round(age + .0123, 4)
+                enter(dialog.age_field, exact_age)
+                enter(dialog.flux_field, 72.3456)
+                assert plot.ages[1] == exact_age and plot.flux[1] == 72.3456
+                enter(dialog.age_field, oldest)
                 assert plot.ages[1] == exact_age
+                dialog.initial_mode.setCurrentIndex(0)
+                assert (plot.flux == 80).all()
+                dialog.initial_mode.setCurrentIndex(1)
+                assert plot.flux[1] == 72.3456
                 button.click()
             except Exception as error:
                 errors.append(error)
