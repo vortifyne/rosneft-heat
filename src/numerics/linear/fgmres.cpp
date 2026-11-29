@@ -11,8 +11,8 @@ LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen
     const auto n = b.size();
     const auto* csr = std::get_if<CsrMatrix>(&A);
     if (n == 0 || !csr || csr->rows() != n || csr->cols() != n || x.size() != n || !x.allFinite() ||
-        request.maxiter < 0 || !std::isfinite(request.rtol) || request.rtol < 0 ||
-        !std::isfinite(request.atol) || request.atol < 0) {
+        request.maxiter < 0 || request.restart <= 0 || !std::isfinite(request.rtol) ||
+        request.rtol < 0 || !std::isfinite(request.atol) || request.atol < 0) {
         return {LinearSolveStatus::invalid_input, 0, std::numeric_limits<double>::infinity()};
     }
 
@@ -22,8 +22,7 @@ LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen
     double beta = residual.norm();
     const double tolerance = std::max(request.atol, request.rtol * b.norm());
 
-    constexpr int restart = 30;
-    const int m = static_cast<int>(std::min<Eigen::Index>({restart, n, request.maxiter}));
+    const auto m = std::min<decltype(n)>({request.restart, n, request.maxiter});
     Eigen::MatrixXd V(n, m + 1), Z(n, m);
     Eigen::MatrixXd H = Eigen::MatrixXd::Zero(m + 1, m);
     Eigen::VectorXd w(n), y;

@@ -39,7 +39,10 @@ int main(int argc, char* argv[]) {
     if (argc == 2 && std::string_view(argv[1]) == "--print-defaults") {
         const BasinHeatInverseSolveRequest request;
         write_basin_forward_settings(std::cout, BasinForwardSettings{});
-        std::cout << "initial_q=" << default_initial_flux
+        std::cout << "method="
+                  << (request.method == BasinInverseMethod::gauss_newton ? "gauss-newton"
+                                                                         : "pounders")
+                  << "\ninitial_q=" << default_initial_flux
                   << "\nregularization=" << request.regularization
                   << "\nmaxiter=" << request.optimization.maxiter
                   << "\nmaxfev=" << request.optimization.maxfev
@@ -52,10 +55,9 @@ int main(int argc, char* argv[]) {
                "[--method pounders|gauss-newton] [--initial-q mW/m2] [--initial-parameters csv] "
                "[--section-x m --section-well name ...] [--maxiter n] [--maxfev n] "
                "[--regularization alpha] [--residual-tol value] [--save-forward] "
-               "[forward options...] [PETSc -options...]\n";
+               "[forward options...]\n";
         return 1;
     }
-    std::vector<char*> petsc_arguments{argv[0]};
     bool petsc_initialized = false;
     try {
         BasinForwardSettings settings;
@@ -104,19 +106,11 @@ int main(int argc, char* argv[]) {
         if ((section_x && section_wells.empty()) || (!section_x && !section_wells.empty()))
             throw std::invalid_argument(
                 "1D initialization requires --section-x and at least one --section-well");
-        const auto& linear = settings.linear_solver;
-        const bool forward_uses_petsc = linear.method != LinearMethod::lu &&
-                                        !(linear.method == LinearMethod::fgmres &&
-                                          linear.preconditioner == PreconditionerType::none);
-        if (request.method == BasinInverseMethod::pounders || forward_uses_petsc) {
-            petsc_arguments.insert(petsc_arguments.end(), argv + index, argv + argc);
-            int petsc_argc = static_cast<int>(petsc_arguments.size());
-            petsc_arguments.push_back(nullptr);
-            char** petsc_argv = petsc_arguments.data();
-            if (PetscInitialize(&petsc_argc, &petsc_argv, nullptr, nullptr) != PETSC_SUCCESS)
-                throw std::runtime_error("Cannot initialize PETSc");
-            petsc_initialized = true;
-        }
+        if (index < argc)
+            throw std::invalid_argument("Unknown option: " + std::string(argv[index]));
+        if (PetscInitializeNoArguments() != PETSC_SUCCESS)
+            throw std::runtime_error("Cannot initialize PETSc");
+        petsc_initialized = true;
         {
             const auto start = Clock::now();
             const std::filesystem::path input(argv[1]), output(argv[2]);

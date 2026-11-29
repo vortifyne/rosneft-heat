@@ -1,6 +1,6 @@
 #include "basin/mesh/col_epoch_grid.hpp"
 
-#include "basin/geometry/basin_geometry_rdp.hpp"
+#include "basin/geometry/basin_geometry.hpp"
 #include "basin/mesh/vertical_grid.hpp"
 
 #include <algorithm>
@@ -9,8 +9,7 @@
 #include <utility>
 
 ColEpochGrid make_col_epoch_grid(const BasinGeometry& first, const BasinGeometry& second, double dx,
-                                 double dz, double dz_min, std::optional<double> axis_rdp_tol,
-                                 std::span<const double> required_x) {
+                                 double dz, double dz_min, std::span<const double> required_x) {
     if (!std::isfinite(dz) || !(dz > 0.0) || !std::isfinite(dz_min) || !(dz_min > 0.0)) {
         throw std::invalid_argument(
             "Epoch grid requires positive vertical step and minimum height");
@@ -37,10 +36,8 @@ ColEpochGrid make_col_epoch_grid(const BasinGeometry& first, const BasinGeometry
             throw std::invalid_argument("Old layer order or identity changed across the epoch");
         result.layer_ids.push_back(first.layers[layer].id);
     }
-    auto knots = axis_rdp_tol ? simplify_basin_geometry_rdp(first, *axis_rdp_tol).x : first.x;
-    const auto end_knots =
-        axis_rdp_tol ? simplify_basin_geometry_rdp(second, *axis_rdp_tol).x : second.x;
-    knots.insert(knots.end(), end_knots.begin(), end_knots.end());
+    auto knots = first.x;
+    knots.insert(knots.end(), second.x.begin(), second.x.end());
     result.x = make_column_axis(knots, dx, required_x);
     for (std::size_t column = 0; column + 1 < result.x.size(); ++column) {
         const double left = result.x[column], right = result.x[column + 1];

@@ -117,8 +117,8 @@ std::unique_ptr<LinearSolver> NonlinearSolver::make_linear_solver(LinearSolverOp
         if (options.preconditioner == PreconditionerType::ilu ||
             options.preconditioner == PreconditionerType::ilu2)
             return std::make_unique<FGMRES>(std::make_unique<PetscPreconditioner>(
-                options.preconditioner == PreconditionerType::ilu2 ? 2 : 0));
-        throw std::invalid_argument("FGMRES supports --pc none, ilu or ilu2");
+                options.preconditioner == PreconditionerType::ilu2 ? 2 : options.ilu_level));
+        throw std::invalid_argument("FGMRES requires an ILU preconditioner or no preconditioner");
     case LinearMethod::tdma:
         return std::make_unique<TdmaLinearSolver>();
     case LinearMethod::lu:

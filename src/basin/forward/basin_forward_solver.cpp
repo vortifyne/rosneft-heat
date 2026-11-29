@@ -207,7 +207,7 @@ BasinForwardSolver::BasinForwardSolver(BasinInput input, BasinForwardSettings op
             throw std::invalid_argument("basin ages must decrease");
         EpochData data;
         data.mesh = make_col_epoch_grid(geometries[i], geometries[i + 1], settings.dx, settings.dz,
-                                        settings.dz_min, settings.axis_rdp_tol,
+                                        settings.dz_min,
                                         lithotype_breakpoints(configs[i], &configs[i + 1]));
         data.initial_grid = data.mesh.at(0.0);
         // Use the final layer coordinates: the new cells are compressed at the start.
@@ -229,11 +229,8 @@ BasinForwardSolver::BasinForwardSolver(BasinInput input, BasinForwardSettings op
         epochs_.push_back(std::move(data));
     }
     const auto& geometry = geometries.back();
-    const auto knots = settings.axis_rdp_tol
-                           ? simplify_basin_geometry_rdp(geometry, *settings.axis_rdp_tol).x
-                           : geometry.x;
     final_grid_ = make_col_grid(
-        geometry, make_column_axis(knots, settings.dx, lithotype_breakpoints(configs.back())),
+        geometry, make_column_axis(geometry.x, settings.dx, lithotype_breakpoints(configs.back())),
         settings.dz);
     initial_grid_ = make_col_grid(
         geometries.front(),
@@ -301,7 +298,6 @@ void BasinForwardSolver::advance_temperature_step(std::size_t index, double age_
     ColHeatSystem system(grid, phi, lithotypes, kBasinFluid, std::move(boundaries));
     TimeIntegrator integrator;
     integrator.set_linear_solver(settings_.linear_solver);
-    integrator.set_preconditioner_reuse(settings_.pc_reuse);
     integrator.set_initial_solution(0.0, T);
     const double dt = (age_begin_ma - age_end_ma) * kSecondsPerMa;
     (void)advance_bdf1(integrator, system, dt, dt, age_end_ma, settings_);
@@ -502,7 +498,6 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
     result.epochs.reserve(configs.size() - 1);
     TimeIntegrator integrator;
     integrator.set_linear_solver(settings.linear_solver);
-    integrator.set_preconditioner_reuse(settings.pc_reuse);
     result.timings.grid_s += elapsed_seconds(grid_start);
 
     for (std::size_t epoch_index = 0; epoch_index + 1 < configs.size(); ++epoch_index) {
@@ -548,9 +543,6 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
         }
         double t = 0.0;
         integrator.set_initial_solution(t, T);
-        if (epoch_index > 0 && settings.pc_reuse == PcReuse::manual) {
-            integrator.reset_linear_solver();
-        }
         epoch_stats.timings.grid_s += elapsed_seconds(grid_start);
         const auto& ages = parameter_space_.ages_ma();
         auto knot = std::upper_bound(ages.begin(), ages.end(), cfg0.age_ma, std::greater<>{});

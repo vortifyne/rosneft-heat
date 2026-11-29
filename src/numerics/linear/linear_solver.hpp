@@ -7,6 +7,7 @@ struct LinearSolveRequest {
     double rtol = 1.0e-8;
     double atol = 1.0e-50;
     int maxiter = 1000;
+    int restart = 60; // FGMRES.
     // The caller marks boundaries; the solver does not compare matrix patterns.
     bool new_pattern = true;
     bool new_solve = true;
@@ -52,6 +53,7 @@ enum class PreconditionerType {
 struct LinearSolverOptions {
     LinearMethod method = LinearMethod::lu;
     PreconditionerType preconditioner = PreconditionerType::ilu;
+    int ilu_level = 0;
 
     bool operator==(const LinearSolverOptions&) const = default;
 };

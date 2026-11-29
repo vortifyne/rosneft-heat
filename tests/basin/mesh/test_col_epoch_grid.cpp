@@ -130,23 +130,4 @@ TEST(ColEpochGrid, RdpRetainsPinchoutAndOldContact) {
                             simplify_basin_geometry_rdp(second, 0.5), 10.0, 0.4, 1e-4);
     EXPECT_NE(std::find(reduced.x.begin(), reduced.x.end(), 1.0), reduced.x.end());
     EXPECT_NEAR(reduced.z1.back()[2], 0.8, 1e-12);
-    const auto original_on_reduced_axis = make_col_epoch_grid(first, second, 10.0, 0.4, 1e-4, 0.5);
-    EXPECT_NE(std::find(original_on_reduced_axis.x.begin(), original_on_reduced_axis.x.end(), 1.0),
-              original_on_reduced_axis.x.end());
-}
-
-TEST(ColEpochGrid, ReducedAxisIntegratesOriginalContactBetweenOmittedKnots) {
-    const BasinConfig first{.age_ma = 1.0,
-                            .layers = {layer(1, {0.0, 1.0, 2.0}, {0.0, 0.1, 0.0}, {2.0, 2.1, 2.0})},
-                            .T_surf = {},
-                            .q_basal = {}};
-    const auto geometry = make_basin_geometry(first);
-    const auto fine = make_col_epoch_grid(geometry, geometry, 10.0, 3.0, 1e-4);
-    const auto reduced = make_col_epoch_grid(geometry, geometry, 10.0, 3.0, 1e-4, 1.0);
-    EXPECT_EQ(fine.x, (std::vector<double>{0.0, 1.0, 2.0}));
-    EXPECT_EQ(reduced.x, (std::vector<double>{0.0, 2.0}));
-    const auto grid = reduced.at(0.0);
-    ASSERT_EQ(grid.cells.size(), 1U);
-    EXPECT_NEAR(grid.cells.front().z_top, 0.05, 1e-12);
-    EXPECT_NEAR(grid.cells.front().z_bottom, 2.05, 1e-12);
 }

@@ -189,9 +189,7 @@ LeastSquaresSolveResult PoundersOptimizer::solve(const BoundedLeastSquaresProble
                 "Failed to create sequential POUNDERS lower-bound vector");
     check_petsc(VecCreateSeq(PETSC_COMM_SELF, n, upper.out()),
                 "Failed to create sequential POUNDERS upper-bound vector");
-    PetscReal delta = 0.1;
-    check_petsc(PetscOptionsGetReal(nullptr, nullptr, "-tao_pounders_delta", &delta, nullptr),
-                "Failed to read POUNDERS initial step");
+    constexpr double delta = 0.1;
     Eigen::VectorXd initial = x0;
     initial = initial.cwiseMin((problem.upper_bounds.array() - delta).matrix());
     copy_to_petsc(initial, px.get());
@@ -216,7 +214,6 @@ LeastSquaresSolveResult PoundersOptimizer::solve(const BoundedLeastSquaresProble
                 "Failed to set POUNDERS iteration limit");
     check_petsc(TaoSetMaximumFunctionEvaluations(tao.get(), request.maxfev),
                 "Failed to set POUNDERS function evaluation limit");
-    check_petsc(TaoSetFromOptions(tao.get()), "Failed to apply PETSc TAO options");
     if (request.residual_tolerance > 0.0)
         check_petsc(TaoSetConvergenceTest(tao.get(), check_residual_tolerance, &context),
                     "Failed to set residual convergence test");

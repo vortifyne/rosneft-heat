@@ -122,7 +122,6 @@ LinearSolveResult PetscKrylovLinearSolver::solve(const Matrix& A, const Eigen::V
     check(KSPSetOperators(ksp, work.matrix.get(), work.matrix.get()));
     if (request.new_solve) {
         check(KSPSetTolerances(ksp, request.rtol, request.atol, PETSC_DEFAULT, request.maxiter));
-        check(KSPSetFromOptions(ksp));
     }
     const bool reuse_pc = reuse_preconditioner_ && work.pc_ready;
     check(KSPSetReusePreconditioner(ksp, reuse_pc ? PETSC_TRUE : PETSC_FALSE));

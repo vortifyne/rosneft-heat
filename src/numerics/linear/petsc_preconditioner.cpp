@@ -34,7 +34,6 @@ void PetscPreconditioner::setup(const CsrMatrix& A) {
     check(PCSetOperators(pc, matrix.get(), matrix.get()));
     check(PCSetType(pc, PCILU));
     check(PCFactorSetLevels(pc, levels_));
-    check(PCSetFromOptions(pc));
     check(PCSetErrorIfFailure(pc, PETSC_TRUE));
     check(PCSetUp(pc));
 

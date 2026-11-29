@@ -18,7 +18,7 @@ struct BasinHeatInverseSolveRequest {
                                           .maxiter = 10,
                                           .maxfev = 100,
                                           .residual_tolerance = 1.0};
-    BasinInverseMethod method = BasinInverseMethod::pounders;
+    BasinInverseMethod method = BasinInverseMethod::gauss_newton;
     double regularization = 0.0;
 };
 

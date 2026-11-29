@@ -12,18 +12,18 @@
 #include <iostream>
 #include <petscsys.h>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace {
 
 class PetscSession {
 public:
-    PetscSession(int& argc, char**& argv, double& seconds) : seconds_(seconds) {
+    explicit PetscSession(double& seconds) : seconds_(seconds) {
         const auto start = Clock::now();
         std::cout << "Initializing PETSc/MPI...\n" << std::flush;
-        if (PetscInitialize(&argc, &argv, nullptr, nullptr) != PETSC_SUCCESS) {
+        if (PetscInitializeNoArguments() != PETSC_SUCCESS) {
             throw std::runtime_error("Cannot initialize PETSc");
         }
         std::cout << "PETSc/MPI initialized\n" << std::flush;
@@ -58,12 +58,10 @@ int main(int argc, char* argv[]) {
         std::cerr << "Usage: basin_forward_solver <input-dir> <output-dir> "
                      "[--dx m] [--dz m] [--dt-ma Ma] [--nonlinear-rtol tolerance] "
                      "[--nonlinear-atol tolerance] [--nonlinear-maxiter n] [--min-height m] "
-                     "[--rdp-tol m] [--axis-rdp-tol m] "
-                     "[--linear-method lu|gmres|bicgstab|fgmres] "
-                     "[--pc none|ilu|ilu2|gamg|boomeramg] "
-                     "[--pc-reuse none|step|epoch] [--linear-rtol tolerance] [--linear-atol "
+                     "[--rdp-tol m] [--fgmres-restart m] [--ilu-level k] "
+                     "[--linear-rtol tolerance] [--linear-atol "
                      "tolerance] [--linear-maxiter n] [--parameters csv] "
-                     "[--snapshots all|final] [PETSc -options ...]\n";
+                     "[--snapshots all|final]\n";
         return EXIT_FAILURE;
     }
     try {
@@ -83,12 +81,9 @@ int main(int argc, char* argv[]) {
                 else
                     set_basin_forward_option(settings, option, setting);
             }
-            std::vector<char*> petsc_arguments{argv[0]};
-            petsc_arguments.insert(petsc_arguments.end(), argv + index, argv + argc);
-            int petsc_argc = static_cast<int>(petsc_arguments.size());
-            petsc_arguments.push_back(nullptr);
-            char** petsc_argv = petsc_arguments.data();
-            PetscSession petsc(petsc_argc, petsc_argv, initialization_s);
+            if (index < argc)
+                throw std::invalid_argument("Unknown option: " + std::string(argv[index]));
+            PetscSession petsc(initialization_s);
             const auto input_start = Clock::now();
             std::cout << "Reading prepared input data...\n" << std::flush;
             auto input = BasinInput::read(argv[1]);

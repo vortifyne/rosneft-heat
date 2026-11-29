@@ -18,25 +18,20 @@ tools/run_basin_from_xlsx.sh path/to/input result
 | --- | --- | --- |
 | `--dx`, `--dz` | Размеры ячеек по горизонтали и вертикали, м | 200, 50 |
 | `--dt-ma` | Шаг времени, млн лет | 1 |
-| `--rdp-tol` | Допуск упрощения геометрии, м; 0 отключает | 5 |
-| `--axis-rdp-tol` | Дополнительное упрощение только оси столбцов, м | Отключено |
+| `--rdp-tol` | Допуск упрощения геометрии, м; 0 отключает | 0 |
 | `--min-height` | Минимальная высота ячейки, м | 0.05 |
-| `--linear-method` | Решатель: `gmres`, `bicgstab`, `lu` (UMFPACK), `fgmres` | `gmres` |
-| `--pc` | Для собственного FGMRES доступны `none`, `ilu`, `ilu2`. Для решателей PETSc также доступны `gamg` и `boomeramg` | `ilu2` |
-| `--pc-reuse` | Повторное использование предобуславливателя: `none`, `step`, `epoch` | `none` |
+| `--fgmres-restart` | Число итераций FGMRES до перезапуска | 60 |
+| `--ilu-level` | Уровень заполнения ILU(k), целое число ≥ 0 | 2 |
 | `--linear-rtol`, `--linear-atol` | Относительный и абсолютный допуски линейного решателя | `1e-8`, `1e-50` |
-| `--linear-maxiter` | Лимит линейных итераций | 1000 |
+| `--linear-maxiter` | Лимит линейных итераций | 100 |
 | `--nonlinear-rtol`, `--nonlinear-atol` | Относительный и абсолютный допуски Пикара | `1e-8`, `1e-8` |
-| `--nonlinear-maxiter` | Лимит итераций Пикара | 200 |
+| `--nonlinear-maxiter` | Лимит итераций Пикара | 20 |
 | `--snapshots` | Снимки полей: `all` или только `final` | `all` |
 | `--parameters` | CSV с историей потока, например `inverse_result/parameters.csv` | Поток из XLSX |
 
-В режиме `--linear-method fgmres` длина рестарта равна 30. При выборе ILU
-факторизация строится для каждой линейной системы. Уровень заполнения можно
-переопределить, например `--linear-method fgmres --pc ilu -pc_factor_levels 2`.
+Двумерный прямой расчёт использует FGMRES с ILU(k) из PETSc. Факторизация
+строится для каждой линейной системы.
 
-Дополнительные опции PETSc ставятся в конце, например `-ksp_gmres_restart 200`
-(по умолчанию рестарт через 100 векторов).
 Скрипт выдаёт `Temperature.xlsx` (°C) и `Sweeney_Burnham_1990_EASY_Ro.xlsx` (%Ro)
 на исходной геометрии для всех возрастов. Снимки полей — в `snapshots/`,
 настройки и статистика — в `summary.txt` и `timings.txt`.
@@ -82,7 +77,7 @@ tools/run_basin_from_xlsx.sh --inverse local/inverse_problem_data/data inverse_r
 
 | Опция | Назначение | По умолчанию |
 | --- | --- | --- |
-| `--method` | Метод основного 2D-подбора: `pounders` или `gauss-newton` | `pounders` |
+| `--method` | Метод основного 2D-подбора: `gauss-newton` или `pounders` | `gauss-newton` |
 | `--initial-q` | Начальный поток, мВт/м² | 75 |
 | `--initial-parameters` | CSV с начальной историей потока; заменяет `--initial-q` | Не задан |
 | `--section-x` | Координата сечения в метрах для подбора начального потока в 1D | Не задана |
@@ -128,7 +123,13 @@ age_ma,basal_heat_flux_mw_m2
 В `parameters.csv` сохраняются все узлы подбора. Этот файл можно передать прямому
 решателю через `--parameters`. В XLSX поток интерполируется на возраста исходной геометрии.
 
-Для старта из одномерного подбора задайте сечение и скважины, например:
+Начальное приближение можно задать тремя способами:
+
+- Постоянный поток с `--initial-q`.
+- Готовая история потока с `--initial-parameters`.
+- Подбор в 1D с `--section-x` и хотя бы одним `--section-well`.
+
+Пример запуска с 1D-подбором:
 
 ```bash
 tools/run_basin_inverse.sh prepared-input inverse_result --section-x 500 --section-well A --section-well B
