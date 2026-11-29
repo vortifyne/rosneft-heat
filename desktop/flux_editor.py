@@ -94,6 +94,19 @@ class FluxPlot(pg.PlotWidget):
         event.accept()
 
 
+class CoordinateField(QtWidgets.QDoubleSpinBox):
+    def __init__(self):
+        super().__init__()
+        self.setLocale(QtCore.QLocale.c())
+        self.setDecimals(14)
+        self.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
+        self.setKeyboardTracking(False)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)
+
+    def textFromValue(self, value):
+        return np.format_float_positional(value, trim='-')
+
+
 class FluxDialog(QtWidgets.QDialog):
     def __init__(self, ages, settings, parent):
         super().__init__(parent)
@@ -103,16 +116,35 @@ class FluxDialog(QtWidgets.QDialog):
         self.custom = settings['custom'] or ((ages[0], 75.), (ages[-1], 75.))
         self.manual = dict(settings['manual'])
         layout = QtWidgets.QVBoxLayout(self)
-        panels = QtWidgets.QHBoxLayout()
-        layout.addLayout(panels, 1)
-        sidebar = QtWidgets.QVBoxLayout()
-        panels.addLayout(sidebar)
+        self.setStyleSheet("""
+            QLineEdit#constantFlux, QDoubleSpinBox {
+                background: #272a2d; color: white; border: 1px solid #e2e4e6;
+                border-radius: 4px; padding: 3px 5px;
+            }
+            QDoubleSpinBox:read-only { background: #202224; color: #c2c4c6; border-color: #606468; }
+            QLineEdit#constantFlux:focus, QDoubleSpinBox:focus { border-color: #51c6ff; }
+            QSplitter::handle { background: #55595c; }
+        """)
+        self.splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
+        layout.addWidget(self.splitter, 1)
+        tree = QtWidgets.QWidget()
+        sidebar = QtWidgets.QVBoxLayout(tree)
+        sidebar.setContentsMargins(0, 0, 0, 0)
+        charts = QtWidgets.QWidget()
+        panels = QtWidgets.QHBoxLayout(charts)
+        panels.setContentsMargins(0, 0, 0, 0)
+        self.splitter.addWidget(tree)
+        self.splitter.addWidget(charts)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([165, 850])
         sidebar.addWidget(QtWidgets.QLabel('Knots'))
         self.nodes = QtWidgets.QListWidget()
-        self.nodes.setMaximumWidth(175)
+        self.nodes.setMinimumWidth(85)
         self.nodes.setStyleSheet('QListWidget::item:selected { border: 1px solid #51c6ff; color: white; }')
         sidebar.addWidget(self.nodes)
         self.coordinates = {}
+        self.fields = {}
         self.hints = {}
         self.parameter_mode = QtWidgets.QComboBox()
         self.parameter_mode.addItems(['Configuration ages', 'Custom knots'])
@@ -121,6 +153,7 @@ class FluxDialog(QtWidgets.QDialog):
         self.initial_mode.addItems(['Constant', 'Manual curve'])
         self.initial_mode.setCurrentIndex(int(settings['manual_mode']))
         self.constant = QtWidgets.QLineEdit(settings['constant'])
+        self.constant.setObjectName('constantFlux')
         self.left = FluxPlot(self.custom, True)
         self.right = FluxPlot(self.custom, False)
         for title, mode, plot, hint in (
@@ -142,14 +175,32 @@ class FluxDialog(QtWidgets.QDialog):
             self.hints[plot] = label
             panel.addWidget(label)
             panel.addWidget(plot, 1)
-            self.coordinates[plot] = QtWidgets.QLabel()
-            panel.addWidget(self.coordinates[plot])
+            coordinates = QtWidgets.QWidget()
+            policy = coordinates.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            coordinates.setSizePolicy(policy)
+            fields = QtWidgets.QFormLayout(coordinates)
+            fields.setContentsMargins(0, 0, 0, 0)
+            fields.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
+            flux, age = CoordinateField(), CoordinateField()
+            flux.setRange(-1e100, 1e100)
+            age.setRange(ages[-1], ages[0])
+            fields.addRow('Flux (mW/m²)', flux)
+            fields.addRow('Age (Ma)', age)
+            flux.valueChanged.connect(lambda value, p=plot: self.edit_coordinate(p, False, value))
+            age.valueChanged.connect(lambda value, p=plot: self.edit_coordinate(p, True, value))
+            self.fields[plot] = flux, age
+            self.coordinates[plot] = coordinates
+            panel.addWidget(coordinates)
             if plot is self.right:
                 self.right_spacer = QtWidgets.QWidget()
                 panel.addWidget(self.right_spacer, 1)
         self.message = QtWidgets.QLabel()
         layout.addWidget(self.message)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel)
+        for button in self.buttons.buttons():
+            button.setAutoDefault(False)
+            button.setDefault(False)
         layout.addWidget(self.buttons)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -180,7 +231,6 @@ class FluxDialog(QtWidgets.QDialog):
         self.constant.setVisible(not manual_mode)
         self.right.setVisible(manual_mode)
         self.right_spacer.setVisible(not manual_mode)
-        self.coordinates[self.right].setVisible(manual_mode)
         self.hints[self.right].setVisible(manual_mode)
         self.hints[self.left].setVisible(custom)
         self.right.edit_values = manual_mode
@@ -218,11 +268,34 @@ class FluxDialog(QtWidgets.QDialog):
             self.nodes.setCurrentRow(index)
         for plot in (self.left, self.right):
             plot.highlight(index)
-            label = self.coordinates[plot]
-            if 0 <= index < len(plot.ages):
-                label.setText(f'Flux: {plot.flux[index]:.8g} mW/m²\nAge: {plot.ages[index]:.8g} Ma')
-            else:
-                label.clear()
+            selected = 0 <= index < len(plot.ages)
+            self.coordinates[plot].setVisible(selected and (plot is self.left or plot.edit_values))
+            if selected:
+                flux, age = self.fields[plot]
+                flux.setReadOnly(not plot.edit_values)
+                age.setReadOnly(not (plot.edit_ages and 0 < index < len(plot.ages)-1))
+                for field, value in ((age, plot.ages[index]), (flux, plot.flux[index])):
+                    if np.isfinite(value):
+                        with QtCore.QSignalBlocker(field):
+                            field.setValue(value)
+
+    def edit_coordinate(self, plot, is_age, value):
+        index = plot.selected_index
+        if index < 0 or not plot.edit_values:
+            return
+        if is_age:
+            ages = self.left.ages
+            if not plot.edit_ages or not 0 < index < len(ages)-1:
+                return
+            if not ages[index-1] > value > ages[index+1]:
+                self.select_node(index)
+                self.message.setText('Age must lie strictly between the adjacent knots.')
+                return
+            ages[index] = value
+            self.left.redraw()
+        else:
+            plot.flux[index] = value
+            plot.redraw()
 
     @staticmethod
     def curve(plot):
