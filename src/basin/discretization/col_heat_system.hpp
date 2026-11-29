@@ -21,10 +21,6 @@ public:
 
     [[nodiscard]] Eigen::Index size() const noexcept;
 
-    bool has_fixed_matrix_pattern() const noexcept override {
-        return true;
-    }
-
     [[nodiscard]] const AssemblyTimings& property_timings() const noexcept {
         return property_timings_;
     }

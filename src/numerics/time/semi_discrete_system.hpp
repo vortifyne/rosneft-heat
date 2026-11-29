@@ -9,10 +9,6 @@ class SemiDiscreteSystem {
 public:
     virtual ~SemiDiscreteSystem() = default;
 
-    virtual bool has_fixed_matrix_pattern() const noexcept {
-        return false;
-    }
-
     virtual void assemble_residual(double t, const Eigen::VectorXd& u, const Eigen::VectorXd& du_dt,
                                    Eigen::VectorXd& r) const = 0;
 

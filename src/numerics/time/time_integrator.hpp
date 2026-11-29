@@ -2,7 +2,6 @@
 
 #include "numerics/linear/linear_solver.hpp"
 #include "numerics/nonlinear/nonlinear_solver.hpp"
-#include "numerics/time/pc_reuse.hpp"
 #include "numerics/time/time_history.hpp"
 
 #include <memory>
@@ -46,8 +45,6 @@ public:
     void set_initial_solution(double t0, const Eigen::VectorXd& u0);
     void set_timestep(double dt);
     void set_linear_solver(LinearSolverOptions options);
-    void set_preconditioner_reuse(PcReuse reuse) noexcept;
-    void reset_linear_solver() noexcept;
 
     NonlinearSolver& nonlinear_solver() noexcept;
     const NonlinearSolver& nonlinear_solver() const noexcept;
@@ -60,7 +57,6 @@ public:
 
 private:
     double dt_ = 0.0;
-    PcReuse pc_reuse_ = PcReuse::none;
     TimeHistory history_;
     std::unique_ptr<TimeScheme> scheme_;
     NonlinearSolver nonlinear_solver_;

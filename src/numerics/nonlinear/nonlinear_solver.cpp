@@ -1,7 +1,6 @@
 #include "numerics/nonlinear/nonlinear_solver.hpp"
 
 #include "numerics/linear/fgmres.hpp"
-#include "numerics/linear/petsc_krylov_linear_solver.hpp"
 #include "numerics/linear/petsc_preconditioner.hpp"
 #include "numerics/linear/tdma_linear_solver.hpp"
 #include "numerics/linear/umfpack_linear_solver.hpp"
@@ -58,19 +57,15 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Eigen
     Matrix A = linear_solver_->make_matrix();
     Eigen::VectorXd b(x.size());
     Eigen::VectorXd dx(x.size());
-    auto linear_step = linear_request;
-    const bool fixed_pattern = system.has_fixed_matrix_pattern();
     for (int iteration = 0; iteration < request.maxiter; ++iteration) {
         start = Clock::now();
         system.assemble_matrix(request.method, x, A);
         timings.assembly.matrix_s += elapsed_seconds(start);
 
         b = -r;
-        linear_step.new_pattern = iteration == 0 || !fixed_pattern;
-        linear_step.new_solve = iteration == 0;
         dx.setZero();
         start = Clock::now();
-        const LinearSolveResult linear_result = linear_solver_->solve(A, b, dx, linear_step);
+        const LinearSolveResult linear_result = linear_solver_->solve(A, b, dx, linear_request);
         timings.linear_s += elapsed_seconds(start);
         timings.linear += linear_result.timings;
         linear_iterations += linear_result.iterations;
@@ -112,20 +107,11 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Eigen
 std::unique_ptr<LinearSolver> NonlinearSolver::make_linear_solver(LinearSolverOptions options) {
     switch (options.method) {
     case LinearMethod::fgmres:
-        if (options.preconditioner == PreconditionerType::none)
-            return std::make_unique<FGMRES>();
-        if (options.preconditioner == PreconditionerType::ilu ||
-            options.preconditioner == PreconditionerType::ilu2)
-            return std::make_unique<FGMRES>(std::make_unique<PetscPreconditioner>(
-                options.preconditioner == PreconditionerType::ilu2 ? 2 : options.ilu_level));
-        throw std::invalid_argument("FGMRES requires an ILU preconditioner or no preconditioner");
+        return std::make_unique<FGMRES>(std::make_unique<PetscPreconditioner>(options.ilu_level));
     case LinearMethod::tdma:
         return std::make_unique<TdmaLinearSolver>();
     case LinearMethod::lu:
         return std::make_unique<UmfpackLinearSolver>();
-    case LinearMethod::gmres:
-    case LinearMethod::bicgstab:
-        return std::make_unique<PetscKrylovLinearSolver>(options.method, options.preconditioner);
     }
     throw std::invalid_argument("Unknown linear method");
 }

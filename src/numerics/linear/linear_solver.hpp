@@ -8,9 +8,6 @@ struct LinearSolveRequest {
     double atol = 1.0e-50;
     int maxiter = 1000;
     int restart = 60; // FGMRES.
-    // The caller marks boundaries; the solver does not compare matrix patterns.
-    bool new_pattern = true;
-    bool new_solve = true;
 };
 
 enum class LinearSolveStatus {
@@ -25,7 +22,7 @@ enum class LinearSolveStatus {
 struct [[nodiscard]] LinearSolveResult {
     LinearSolveStatus status;
     int iterations;
-    // Original residual for FGMRES and UMFPACK; preconditioned residual for PETSc.
+    // Norm of the residual in the original system.
     double r_norm;
     LinearTimings timings{};
 };
@@ -38,21 +35,10 @@ enum class LinearSolverType {
 enum class LinearMethod {
     lu,
     tdma,
-    gmres,
-    bicgstab,
     fgmres
 };
-enum class PreconditionerType {
-    ilu,
-    ilu2,
-    gamg,
-    boomeramg,
-    none,
-};
-
 struct LinearSolverOptions {
     LinearMethod method = LinearMethod::lu;
-    PreconditionerType preconditioner = PreconditionerType::ilu;
     int ilu_level = 0;
 
     bool operator==(const LinearSolverOptions&) const = default;
@@ -69,12 +55,6 @@ public:
     virtual Matrix make_matrix() const {
         return CsrMatrix{};
     }
-
-    // Affects iterative preconditioners; direct solvers ignore this setting.
-    virtual void set_preconditioner_reuse(bool) noexcept {}
-
-    // Discard cached numerical data without replacing the solver or its settings.
-    virtual void reset() noexcept {}
 
     virtual LinearSolveResult solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                     const LinearSolveRequest& request) = 0;

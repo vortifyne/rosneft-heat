@@ -37,18 +37,6 @@ void TimeIntegrator::set_timestep(double dt) {
 
 void TimeIntegrator::set_linear_solver(LinearSolverOptions options) {
     nonlinear_solver_.set_linear_solver(options);
-    nonlinear_solver_.linear_solver().set_preconditioner_reuse(pc_reuse_ != PcReuse::none);
-}
-
-void TimeIntegrator::set_preconditioner_reuse(PcReuse reuse) noexcept {
-    if (reuse != pc_reuse_)
-        reset_linear_solver();
-    pc_reuse_ = reuse;
-    nonlinear_solver_.linear_solver().set_preconditioner_reuse(reuse != PcReuse::none);
-}
-
-void TimeIntegrator::reset_linear_solver() noexcept {
-    nonlinear_solver_.linear_solver().reset();
 }
 
 NonlinearSolver& TimeIntegrator::nonlinear_solver() noexcept {
@@ -111,8 +99,6 @@ TimeIntegrationResult TimeIntegrator::advance_to(const SemiDiscreteSystem& syste
             };
         }
 
-        if (pc_reuse_ == PcReuse::step)
-            reset_linear_solver();
         Eigen::VectorXd u = history_.current().u;
         auto nonlinear_system = scheme_->make_nonlinear_system(system, history_, t_next);
         const NonlinearSolveResult nonlinear_result =

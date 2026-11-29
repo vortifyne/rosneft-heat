@@ -13,10 +13,6 @@ public:
                         double t_next, double dt)
         : system_(system), previous_(previous), t_(t_next), alpha_(1.0 / dt) {}
 
-    bool has_fixed_matrix_pattern() const noexcept override {
-        return system_.get().has_fixed_matrix_pattern();
-    }
-
     void assemble_residual(const Eigen::VectorXd& u, Eigen::VectorXd& r) const override {
         const Eigen::VectorXd du_dt = derivative(u);
 

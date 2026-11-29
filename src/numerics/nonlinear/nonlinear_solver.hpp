@@ -43,14 +43,6 @@ public:
 
     void set_linear_solver(LinearSolverOptions options);
 
-    LinearSolver& linear_solver() noexcept {
-        return *linear_solver_;
-    }
-
-    const LinearSolver& linear_solver() const noexcept {
-        return *linear_solver_;
-    }
-
     const LinearSolverOptions& linear_options() const noexcept {
         return linear_options_;
     }

@@ -12,10 +12,6 @@ public:
                  std::span<const LithotypeProperties* const> lithotypes, FluidProperties fluid,
                  double surface_temperature, double basal_flux);
 
-    bool has_fixed_matrix_pattern() const noexcept override {
-        return true;
-    }
-
     void assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& r) const override;
     void assemble_residual(double t, const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
                            Eigen::VectorXd& r) const override;

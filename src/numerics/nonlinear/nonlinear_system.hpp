@@ -7,10 +7,6 @@ class NonlinearSystem {
 public:
     virtual ~NonlinearSystem() = default;
 
-    virtual bool has_fixed_matrix_pattern() const noexcept {
-        return false;
-    }
-
     virtual void assemble_residual(const Eigen::VectorXd& x, Eigen::VectorXd& r) const = 0;
 
     void assemble_matrix(NonlinearMethod method, const Eigen::VectorXd& x, Matrix& A) const {
