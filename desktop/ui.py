@@ -17,8 +17,6 @@ from profile_view import ProfileButton
 BG = '#111111'
 pg.setConfigOptions(background=BG, foreground='#dddddd', useOpenGL=False)
 MODE_NAMES = {'forward': 'Forward solver', 'inverse': 'Inverse solver', 'viewer': 'Visualization'}
-FORWARD = pipeline.EDITABLE
-INVERSE = inverse_pipeline.INVERSE_PARAMETERS
 STYLE = '''
 QWidget#window { background: transparent; }
 QWidget { background: #111111; color: #dddddd; font-family: "DejaVu Sans"; font-size: 12px; }
@@ -136,8 +134,12 @@ class ViewerHost(QtWidgets.QWidget):
 
     def load(self, directory, preferred=None):
         directory = Path(directory).resolve()
-        signature = (str(directory), tuple((path.name, path.stat().st_size, path.stat().st_mtime_ns)
-                     for path in sorted(directory.glob('*.xlsx')) if not path.name.startswith('~$')))
+        files = []
+        for path in sorted(directory.glob('*.xlsx')):
+            if not path.name.startswith('~$'):
+                stat = path.stat()
+                files.append((path.name, stat.st_size, stat.st_mtime_ns))
+        signature = str(directory), tuple(files)
         if self.directory == signature and (self.viewer is not None or self.task is not None):
             return
         if self.task:
@@ -157,13 +159,13 @@ class ViewerHost(QtWidgets.QWidget):
             self.clear()
             try:
                 from organizer_viewer import BasinViewer
-                data, prepared, _ = result
+                data, _ = result
                 self.viewer = BasinViewer(directory=directory, loaded=data, parent=self,
-                                          preferred=preferred, prepared=prepared)
+                                          preferred=preferred)
                 self.layout.addWidget(self.viewer)
                 self.cache[signature] = result
                 self.cache.move_to_end(signature)
-                while len(self.cache) > 3 or sum(entry[2] for entry in self.cache.values()) > 256 * 1024**2:
+                while len(self.cache) > 3 or sum(size for _, size in self.cache.values()) > 256 * 1024**2:
                     self.cache.popitem(last=False)
                 self.loaded.emit()
             except Exception as error:
@@ -186,16 +188,8 @@ class ViewerHost(QtWidgets.QWidget):
         def work(emit, cancelled):
             from viewer_data import load_directory
             from organizer_viewer import PropData
-            data = load_directory(directory, emit, cancelled)
-            prepared = {}
-            for prop, layers in data[0].items():
-                if cancelled():
-                    raise InterruptedError('Loading stopped')
-                prepared[prop] = PropData(layers)
-            size = sum(frame.memory_usage().sum() for layers in data[0].values() for frame in layers.values())
-            size += sum(value.nbytes for prop in prepared.values() for value in vars(prop).values()
-                        if hasattr(value, 'nbytes'))
-            return data, prepared, size
+            data = load_directory(directory, emit, cancelled, prepare=PropData)
+            return data, sum(prop.nbytes for prop in data[0].values())
         self.task = Task(work)
         self.task.signals.result.connect(finish)
         self.task.signals.error.connect(failure)
@@ -421,13 +415,8 @@ class ModePage(QtWidgets.QWidget):
     def load_flux_ages(self):
         source = self.active
         def read(_emit, cancelled):
-            from viewer_data import read_layers
-            frames = read_layers(source / 'Depth.xlsx', cancelled=cancelled)
-            ages = {float(format(float(age), '.15g')) for frame in frames.values()
-                    for age in frame.iloc[:, 1].unique()}
-            if len(ages) < 2:
-                raise ValueError('At least two configuration ages are required.')
-            return tuple(sorted(ages, reverse=True))
+            from viewer_data import configuration_ages
+            return configuration_ages(source / 'Depth.xlsx', cancelled)
         task = self.age_task = Task(read)
         def done(ages):
             if self.age_task is task:
@@ -484,12 +473,15 @@ class ModePage(QtWidgets.QWidget):
         current = str(self.active or Path.home())
         self.picker_task = Task(lambda _emit, cancelled: asyncio.run(portal_directory(parent, 'Pick a folder with data', current, cancelled)))
         def done(path):
-            self.picker_task = None; self.pick_button.setEnabled(not self.running)
+            self.picker_task = None
+            self.pick_button.setEnabled(not self.running)
             if path:
                 self.add_directory(path)
         def failed(error):
-            done(None); self.append_log(str(error))
-        self.picker_task.signals.result.connect(done); self.picker_task.signals.error.connect(failed)
+            done(None)
+            self.append_log(str(error))
+        self.picker_task.signals.result.connect(done)
+        self.picker_task.signals.error.connect(failed)
         QtCore.QThreadPool.globalInstance().start(self.picker_task)
 
     def tab_changed(self, *_):
@@ -580,13 +572,17 @@ class StandalonePage(QtWidgets.QWidget):
         parent = f'x11:{int(self.window.winId()):x}'
         self.task = Task(lambda _emit, cancelled: asyncio.run(portal_directory(parent, 'Choose a folder with data', str(Path.home()), cancelled)))
         def done(path):
-            self.task = None; self.button.setEnabled(True)
+            self.task = None
+            self.button.setEnabled(True)
             if path:
                 self.choice.add_folder(Path(path).resolve())
                 self.load_selected()
         def failed(error):
-            done(None); self.viewer.clear(); self.viewer.layout.addWidget(QtWidgets.QLabel(str(error)))
-        self.task.signals.result.connect(done); self.task.signals.error.connect(failed)
+            done(None)
+            self.viewer.clear()
+            self.viewer.layout.addWidget(QtWidgets.QLabel(str(error)))
+        self.task.signals.result.connect(done)
+        self.task.signals.error.connect(failed)
         QtCore.QThreadPool.globalInstance().start(self.task)
 
 

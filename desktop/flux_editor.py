@@ -28,11 +28,15 @@ class FluxPlot(pg.PlotWidget):
                                symbolPen=None, symbolBrush='#65cc89')
         self.ring = self.plot(pen=None, symbol='o', symbolSize=16,
                               symbolPen=pg.mkPen('#51c6ff', width=2), symbolBrush=pg.mkBrush(0, 0, 0, 0))
+        self._ring_point = None
         self.redraw()
 
     def highlight(self, index):
         self.selected_index = index
-        self.ring.setData(self.ages[index:index+1], self.flux[index:index+1])
+        point = (self.ages[index], self.flux[index]) if 0 <= index < len(self.ages) else None
+        if point != self._ring_point:
+            self._ring_point = point
+            self.ring.setData(self.ages[index:index+1], self.flux[index:index+1])
 
     def select(self, index):
         self.highlight(index)
@@ -254,8 +258,9 @@ class FluxDialog(QtWidgets.QDialog):
             except ValueError:
                 value = float('nan')
             self.right.flux = np.full(len(ages), value)
-        with QtCore.QSignalBlocker(self.right):
-            self.right.redraw()
+        if manual_mode:
+            with QtCore.QSignalBlocker(self.right):
+                self.right.redraw()
         if self.nodes.count() != len(ages):
             with QtCore.QSignalBlocker(self.nodes):
                 self.nodes.clear()

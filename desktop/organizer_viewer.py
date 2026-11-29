@@ -6,6 +6,7 @@ Backstrip Boys team note: matplotlib will add on the first run of Burial Plot in
 """
 
 import sys
+from bisect import bisect_right
 import os
 from collections import OrderedDict
 
@@ -49,22 +50,6 @@ def get_app_dir():
     if getattr(sys, 'frozen', False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.abspath(__file__))
-
-
-_REQUIRED_COLUMNS = {
-    'X', 'Time_Ma', 'Z_Top [m]', 'Z_Bot [m]', 'Z_Aver [m]',
-}
-
-
-def _sheet_matches_schema(df):
-    """Проверяет, что лист xlsx имеет структуру данных свойства слоя."""
-    cols = set(df.columns)
-    if not _REQUIRED_COLUMNS.issubset(cols):
-        return False
-    has_top = any(c.startswith('Top') and '[' in c for c in df.columns)
-    has_bot = any(c.startswith('Bot') and '[' in c for c in df.columns)
-    has_aver = any(c.startswith('Aver') and '[' in c for c in df.columns)
-    return has_top and has_bot and has_aver
 
 
 def layer_sort_key(name):
@@ -129,13 +114,38 @@ class FrameView:
         self.x_segments = (tuple(pd.x[start:end] for start, end in zip(self.st, self.en))
                            if self.st.size <= 32 else None)
 
+        # Cache buffer views in workbook order for picking the first overlapping layer
+        self.pick_layers = []
+        if self.x_segments is not None and all(np.isfinite(xs).all() and (xs[:-1] <= xs[1:]).all()
+                                               for xs in self.x_segments):
+            for i in self.dict_rank.argsort():
+                start, end = self.st[i], self.en[i]
+                self.pick_layers.append((pd.names[self.layer[i]], memoryview(self.x_segments[i]),
+                                         memoryview(pd.zt[start:end]), memoryview(pd.zb[start:end]),
+                                         memoryview(pd.va[start:end])))
+
+    def pick(self, x, depth):
+        for name, xs, tops, bottoms, values in self.pick_layers:
+            if not xs[0] <= x <= xs[-1]:
+                continue
+            left = max(0, bisect_right(xs, x) - 1)
+            right = min(left + 1, len(xs) - 1)
+            width = xs[right] - xs[left]
+            weight = (x - xs[left]) / width if width else 0.0
+            top = tops[left] + weight * (tops[right] - tops[left])
+            bottom = bottoms[left] + weight * (bottoms[right] - bottoms[left])
+            if top <= depth <= bottom or bottom <= depth <= top:
+                nearest = left if x - xs[left] <= xs[right] - x else right
+                return name, np.float64(values[nearest])
+        return None
+
 
 class PropData:
     """All layers of one property packed into flat float64 arrays sorted by
     (time step, layer), so that any frame is a contiguous slice."""
 
     def __init__(self, layers):
-        names = list(layers.keys())
+        names = list(layers)
         dict_pos = {n: i for i, n in enumerate(names)}
         self.names = sorted(names, key=layer_sort_key, reverse=True)
         self.dict_rank = np.array([dict_pos[n] for n in self.names],
@@ -179,19 +189,14 @@ class PropData:
             return
 
         frame = (T - 1) - np.searchsorted(ts, allv[:, 1])
-        order = np.lexsort((lay, frame))
-        allv = allv[order]
+        order = frame.argsort(kind="stable")
         lay = lay[order]
         frame = frame[order]
         R = allv.shape[0]
 
-        col = np.ascontiguousarray
-        self.x = col(allv[:, 0])
-        self.zt = col(allv[:, 2])
-        self.zb = col(allv[:, 3])
-        self.vt = col(allv[:, 4])
-        self.vb = col(allv[:, 5])
-        self.va = col(allv[:, 6])
+        self.x, self.zt, self.zb, self.vt, self.vb, self.va = (
+            allv[:, column][order] for column in (0, 2, 3, 4, 5, 6)
+        )
 
         chg = np.flatnonzero((frame[1:] != frame[:-1])
                              | (lay[1:] != lay[:-1])) + 1
@@ -212,6 +217,10 @@ class PropData:
         self.z_max = float(z_max + margin)
         self.v_min = float(np.nanmin(self.va))
         self.v_max = float(np.nanmax(self.va))
+
+    @property
+    def nbytes(self):
+        return sum(array.nbytes for array in vars(self).values() if isinstance(array, np.ndarray))
 
     def frame(self, k):
         fr = self.frame_cache.get(k)
@@ -286,9 +295,8 @@ def burial_field(pd, sx, n_z=300):
         t = seg_t[g]
         ztp, zbp, vtp, vbp = zt[g], zb[g], vt[g], vb[g]
 
-        in_rng = (age_fine >= t[0]) & (age_fine <= t[-1])
-        rows_f = np.flatnonzero(in_rng)
-        ti = age_fine[in_rng]
+        span = slice(age_fine.searchsorted(t[0]), age_fine.searchsorted(t[-1], side='right'))
+        ti = age_fine[span]
         z0 = np.interp(ti, t, ztp)
         z1 = np.interp(ti, t, zbp)
         v0 = np.interp(ti, t, vtp)
@@ -299,9 +307,7 @@ def burial_field(pd, sx, n_z=300):
         with np.errstate(divide='ignore', invalid='ignore'):
             vals = v0[:, None] + (dg - z0[:, None]) / th * (v1 - v0)[:, None]
         vals = np.where(th > 0, vals, v0[:, None])
-        blk = field[rows_f]
-        blk[ins] = vals[ins]
-        field[rows_f] = blk
+        np.copyto(field[span], vals, where=ins)
 
         tf = np.linspace(t[0], t[-1], 200)
         lines.append(np.column_stack([tf, np.interp(tf, t, ztp)]))
@@ -664,13 +670,9 @@ class BasinViewer(QtWidgets.QWidget):
         self.resize(1200, 700)
 
         self.xlsx_dir = str(directory) if directory is not None else get_app_dir()
-        self.data = {}          # prop_name -> {layer_name -> DataFrame}
-        self.properties = []
-        self.units = {}
         self.time_index = 0
         self.current_times = []
 
-        self._pdata = dict(prepared or {})                # prop -> PropData
         self._frame = None              # FrameView on screen (hover/profile)
         self._shown = []                # items of the current frame
         self._cache = OrderedDict()     # (prop, k, mode) -> (items, cost)
@@ -688,9 +690,12 @@ class BasinViewer(QtWidgets.QWidget):
         self._build_color_lut()
 
         if loaded is None:
-            self._load_data()
-        else:
-            self.data, self.properties, self.units = loaded
+            from viewer_data import load_directory
+            loaded = load_directory(self.xlsx_dir)
+        properties, self.properties, self.units = loaded
+        self._property_data = dict(properties)
+        if prepared:
+            self._property_data.update(prepared)
         self._init_ui()
 
         if preferred in self.properties:
@@ -703,26 +708,11 @@ class BasinViewer(QtWidgets.QWidget):
     # Загрузка данных
     # -------------------------------------------------------------------
 
-    def _load_data(self):
-        from viewer_data import load_directory
-        self.data, self.properties, self.units = load_directory(self.xlsx_dir)
-
-    def _warn_no_valid_files(self, all_xlsx):
-        QtWidgets.QMessageBox.critical(
-            self, 'Ошибка',
-            f'В папке {self.xlsx_dir} есть xlsx-файлы ({len(all_xlsx)} шт.), '
-            f'но ни один не подходит по структуре для визуализации.\n\n'
-            f'Нужны файлы со столбцами вида '
-            f'X, Time_Ma, Z_Top, Z_Bot, Z_Aver, Top/Bot/Aver '
-            f'(как Porosity.xlsx, Lithology.xlsx и т.п.).'
-        )
-
     def _get_pdata(self, prop):
-        pd_ = self._pdata.get(prop)
-        if pd_ is None:
-            pd_ = PropData(self.data[prop])
-            self._pdata[prop] = pd_
-        return pd_
+        data = self._property_data[prop]
+        if not isinstance(data, PropData):
+            data = self._property_data[prop] = PropData(data)
+        return data
 
     # -------------------------------------------------------------------
     # UI
@@ -919,9 +909,6 @@ class BasinViewer(QtWidgets.QWidget):
     # Палитра
     # -------------------------------------------------------------------
 
-    def _get_colormap(self):
-        return self._cmap
-
     def _build_color_lut(self):
         """Quantised colour table: LUT index -> compact id of a distinct
         colour (a few hundred at most), plus the RGBA of every id."""
@@ -934,7 +921,6 @@ class BasinViewer(QtWidgets.QWidget):
                   | (rgba[:, 2] << 8) | rgba[:, 3])
         uniq, inv = np.unique(packed, return_inverse=True)
         self._lut_cid = inv.reshape(-1).astype(np.uint16)
-        self._lut_k = int(uniq.size)
         self._lut_rgba = np.stack(
             [(uniq >> 24) & 255, (uniq >> 16) & 255,
              (uniq >> 8) & 255, uniq & 255], axis=1).astype(np.int64)
@@ -1229,6 +1215,8 @@ class BasinViewer(QtWidgets.QWidget):
     # -------------------------------------------------------------------
 
     def _hover_hit(self, fr, mx, mz):
+        if fr.pick_layers:
+            return fr.pick(mx, mz)
         pd_ = fr.pd
         x = pd_.x
         st, en = fr.st, fr.en

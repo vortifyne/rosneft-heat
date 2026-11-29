@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from run_profile import RunProfile
 from datetime import datetime
+from contextlib import contextmanager
 import codecs
 import json
 import math
@@ -317,9 +318,9 @@ class Pipeline:
             with self.lock:
                 self.process = None
 
-    def run(self, source: Path, output: Path, options: dict[str, str], run_name: str | None = None) -> Path:
-        source, output = source.resolve(), output.resolve()
-        options = validate_options(options)
+    @contextmanager
+    def _logged_run(self, source, output, run_name, *, inverse=False):
+        """Own the log, stage timings and terminal status for either solver."""
         if not source.is_dir():
             raise ValueError(f'Input directory does not exist: {source}')
         directory = create_run_directory(source, output, run_name)
@@ -330,9 +331,6 @@ class Pipeline:
                 log.write(line + '\n')
                 self.emit(line)
 
-            def execute(command, **kwargs):
-                return self._execute(command, write, **kwargs)
-
             profile = RunProfile()
 
             def stage(key, message):
@@ -341,31 +339,15 @@ class Pipeline:
 
             status = 'error'
             try:
-                stage('validate', 'Validating Excel workbooks')
-                execute([*self_command(), '--validate', str(source)])
-                stage('prepare', 'Preparing input data')
-                execute([*self_command(), '--prepare', str(source), str(directory / 'input')])
-                defaults = read_defaults()
-                settings = dict(defaults, **options)
-                (directory / 'configuration.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
-                arguments = []
-                for key, value in settings.items():
-                    if value != 'none':
-                        arguments.extend(['--' + key, value])
-                stage('solve', 'Calculating temperature and EASY%Ro')
-                execute([*solver_command(), str(directory / 'input'), str(directory), *arguments],
-                        initialization_timeout=60)
-                stage('export', 'Exporting Excel results')
-                execute([*self_command(), '--export', str(source), str(directory)])
-                stage('check', 'Checking results')
-                execute([*self_command(), '--check-results', str(source), str(directory)])
+                yield directory, write, stage
                 try:
-                    profile.save(directory)
+                    profile.save(directory, inverse=inverse)
                 except (OSError, ValueError) as error:
                     write(f'Performance report unavailable: {error}')
                 status = 'success'
-                write('SUCCESS: Calculation completed')
-                return directory
+                message = ('Inverse calculation completed; see summary.txt for termination reason'
+                           if inverse else 'Calculation completed')
+                write('SUCCESS: ' + message)
             except Cancelled:
                 status = 'cancelled'
                 write('CANCELLED: Calculation stopped; partial files are diagnostic only')
@@ -377,6 +359,33 @@ class Pipeline:
                 (directory / 'status.json').write_text(json.dumps({
                     'status': status, 'finished': datetime.now().astimezone().isoformat(),
                     'input': str(source), 'output': str(directory)}, indent=2), encoding='utf-8')
+
+    def run(self, source: Path, output: Path, options: dict[str, str], run_name: str | None = None) -> Path:
+        source, output = source.resolve(), output.resolve()
+        options = validate_options(options)
+        with self._logged_run(source, output, run_name) as (directory, write, stage):
+            def execute(command, **kwargs):
+                return self._execute(command, write, **kwargs)
+
+            stage('validate', 'Validating Excel workbooks')
+            execute([*self_command(), '--validate', str(source)])
+            stage('prepare', 'Preparing input data')
+            execute([*self_command(), '--prepare', str(source), str(directory / 'input')])
+            defaults = read_defaults()
+            settings = dict(defaults, **options)
+            (directory / 'configuration.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
+            arguments = []
+            for key, value in settings.items():
+                if value != 'none':
+                    arguments.extend(['--' + key, value])
+            stage('solve', 'Calculating temperature and EASY%Ro')
+            execute([*solver_command(), str(directory / 'input'), str(directory), *arguments],
+                    initialization_timeout=60)
+            stage('export', 'Exporting Excel results')
+            execute([*self_command(), '--export', str(source), str(directory)])
+            stage('check', 'Checking results')
+            execute([*self_command(), '--check-results', str(source), str(directory)])
+        return directory
 
 
 def check_results(source: Path, directory: Path, *, inverse=False):
