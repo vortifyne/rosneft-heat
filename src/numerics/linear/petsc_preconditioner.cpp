@@ -4,10 +4,40 @@
 
 #include <petscpc.h>
 
+#include <algorithm>
+
 using petsc_linear::check;
 using petsc_linear::PetscHandle;
 
+namespace {
+
+bool update_matrix(Mat matrix, const CsrMatrix& csr) {
+    PetscInt rows = 0;
+    const PetscInt* offsets = nullptr;
+    const PetscInt* columns = nullptr;
+    PetscBool available = PETSC_FALSE;
+    check(MatGetRowIJ(matrix, 0, PETSC_FALSE, PETSC_FALSE, &rows, &offsets, &columns, &available));
+    if (!available)
+        return false;
+    const auto nnz = csr.nonZeros();
+    const bool same_pattern = rows == csr.rows() && offsets[rows] == nnz &&
+                              std::equal(offsets, offsets + rows + 1, csr.outerIndexPtr()) &&
+                              (nnz == 0 || std::equal(columns, columns + nnz, csr.innerIndexPtr()));
+    check(MatRestoreRowIJ(matrix, 0, PETSC_FALSE, PETSC_FALSE, &rows, &offsets, &columns, &available));
+    if (!same_pattern)
+        return false;
+
+    PetscScalar* values = nullptr;
+    check(MatSeqAIJGetArrayWrite(matrix, &values));
+    std::copy_n(csr.valuePtr(), nnz, values);
+    check(MatSeqAIJRestoreArrayWrite(matrix, &values));
+    return true;
+}
+
+} // namespace
+
 struct PetscPreconditioner::Impl {
+    PetscHandle<Mat, MatDestroy> matrix;
     PetscHandle<PC, PCDestroy> pc;
     PetscHandle<Vec, VecDestroy> input;
     PetscHandle<Vec, VecDestroy> output;
@@ -26,21 +56,36 @@ void PetscPreconditioner::setup(const CsrMatrix& A) {
     if (!initialized)
         throw std::logic_error("PetscPreconditioner requires an active PETSc session");
 
-    auto work = std::make_unique<Impl>();
-    PetscHandle<Mat, MatDestroy> matrix;
-    petsc_linear::create_matrix(A, matrix.out());
-    check(PCCreate(PETSC_COMM_SELF, work->pc.out()));
-    const auto pc = work->pc.get();
-    check(PCSetOperators(pc, matrix.get(), matrix.get()));
-    check(PCSetType(pc, PCILU));
-    check(PCFactorSetLevels(pc, levels_));
-    check(PCSetErrorIfFailure(pc, PETSC_TRUE));
-    check(PCSetUp(pc));
-
-    work->size = static_cast<PetscInt>(A.rows());
-    check(VecCreateSeqWithArray(PETSC_COMM_SELF, 1, work->size, nullptr, work->input.out()));
-    check(VecCreateSeqWithArray(PETSC_COMM_SELF, 1, work->size, nullptr, work->output.out()));
-    impl_ = std::move(work);
+    try {
+        if (!impl_) {
+            impl_ = std::make_unique<Impl>();
+            check(PCCreate(PETSC_COMM_SELF, impl_->pc.out()));
+            check(PCSetType(impl_->pc.get(), PCILU));
+            check(PCFactorSetLevels(impl_->pc.get(), levels_));
+            check(PCSetErrorIfFailure(impl_->pc.get(), PETSC_TRUE));
+        }
+        auto& work = *impl_;
+        const auto pc = work.pc.get();
+        if (work.size != A.rows()) {
+            if (work.size != 0)
+                check(PCReset(pc));
+            work.matrix.reset();
+            work.input.reset();
+            work.output.reset();
+            work.size = static_cast<PetscInt>(A.rows());
+            check(VecCreateSeqWithArray(PETSC_COMM_SELF, 1, work.size, nullptr, work.input.out()));
+            check(VecCreateSeqWithArray(PETSC_COMM_SELF, 1, work.size, nullptr, work.output.out()));
+        }
+        if (!work.matrix.get() || !update_matrix(work.matrix.get(), A)) {
+            work.matrix.reset();
+            petsc_linear::create_matrix(A, work.matrix.out());
+            check(PCSetOperators(pc, work.matrix.get(), work.matrix.get()));
+        }
+        check(PCSetUp(pc));
+    } catch (...) {
+        impl_.reset();
+        throw;
+    }
 }
 
 void PetscPreconditioner::apply(const CsrMatrix&, Eigen::Ref<const Eigen::VectorXd> v,

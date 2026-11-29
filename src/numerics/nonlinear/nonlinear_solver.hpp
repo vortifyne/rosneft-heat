@@ -11,6 +11,7 @@ struct NonlinearSolveRequest {
     double rtol = 1.0e-8;
     double atol = 1.0e-8;
     int maxiter = 200;
+    bool reuse_preconditioner = false;
 };
 
 enum class NonlinearSolveStatus {

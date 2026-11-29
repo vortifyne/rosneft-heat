@@ -48,7 +48,11 @@ void set_basin_forward_option(BasinForwardSettings& settings, std::string_view o
         settings.linear.restart = integer(value, 1);
     else if (option == "--ilu-level")
         settings.linear_solver.ilu_level = integer(value, 0);
-    else if (option == "--linear-rtol")
+    else if (option == "--pc-reuse") {
+        if (value != "none" && value != "step")
+            throw std::invalid_argument("Expected --pc-reuse none or step");
+        settings.nonlinear.reuse_preconditioner = value == "step";
+    } else if (option == "--linear-rtol")
         settings.linear.rtol = number(value);
     else if (option == "--linear-atol")
         settings.linear.atol = number(value);
@@ -73,6 +77,7 @@ void write_basin_forward_settings(std::ostream& output, const BasinForwardSettin
            << "min_height=" << settings.dz_min << '\n'
            << "fgmres_restart=" << settings.linear.restart << '\n'
            << "ilu_level=" << settings.linear_solver.ilu_level << '\n'
+           << "pc_reuse=" << (settings.nonlinear.reuse_preconditioner ? "step" : "none") << '\n'
            << "linear_rtol=" << settings.linear.rtol << '\n'
            << "linear_atol=" << settings.linear.atol << '\n'
            << "linear_maxiter=" << settings.linear.maxiter << '\n'

@@ -58,7 +58,7 @@ int main(int argc, char* argv[]) {
         std::cerr << "Usage: basin_forward_solver <input-dir> <output-dir> "
                      "[--dx m] [--dz m] [--dt-ma Ma] [--nonlinear-rtol tolerance] "
                      "[--nonlinear-atol tolerance] [--nonlinear-maxiter n] [--min-height m] "
-                     "[--rdp-tol m] [--fgmres-restart m] [--ilu-level k] "
+                     "[--rdp-tol m] [--fgmres-restart m] [--ilu-level k] [--pc-reuse none|step] "
                      "[--linear-rtol tolerance] [--linear-atol "
                      "tolerance] [--linear-maxiter n] [--parameters csv] "
                      "[--snapshots all|final]\n";

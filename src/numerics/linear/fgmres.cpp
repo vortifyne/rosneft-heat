@@ -65,7 +65,7 @@ LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen
     Eigen::VectorXd w(n);
 
     LinearTimings timings;
-    if (pc_ && beta > tolerance && m > 0) {
+    if (pc_ && request.update_preconditioner && beta > tolerance && m > 0) {
         const auto start = Clock::now();
         try {
             pc_->setup(matrix);

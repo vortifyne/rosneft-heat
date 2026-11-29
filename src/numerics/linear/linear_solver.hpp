@@ -8,6 +8,7 @@ struct LinearSolveRequest {
     double atol = 1.0e-50;
     int maxiter = 1000;
     int restart = 60; // FGMRES.
+    bool update_preconditioner = true; // FGMRES can reuse factors from a preceding solve.
 };
 
 enum class LinearSolveStatus {

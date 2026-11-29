@@ -57,6 +57,7 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Eigen
     Matrix A = linear_solver_->make_matrix();
     Eigen::VectorXd b(x.size());
     Eigen::VectorXd dx(x.size());
+    auto linear = linear_request;
     for (int iteration = 0; iteration < request.maxiter; ++iteration) {
         start = Clock::now();
         system.assemble_matrix(x, A);
@@ -64,8 +65,10 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Eigen
 
         b = -r;
         dx.setZero();
+        linear.update_preconditioner =
+            !request.reuse_preconditioner || timings.linear.pc_updates == 0;
         start = Clock::now();
-        const LinearSolveResult linear_result = linear_solver_->solve(A, b, dx, linear_request);
+        const LinearSolveResult linear_result = linear_solver_->solve(A, b, dx, linear);
         timings.linear_s += elapsed_seconds(start);
         timings.linear += linear_result.timings;
         linear_iterations += linear_result.iterations;
