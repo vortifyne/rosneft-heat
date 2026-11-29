@@ -1,10 +1,46 @@
 #include "numerics/linear/fgmres.hpp"
 
-#include <Eigen/QR>
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+
+namespace {
+
+struct HessenbergQR {
+    explicit HessenbergQR(int m) : H(m + 1, m), cosine(m), sine(m), rhs(m + 1) {}
+
+    double rotate_column(int j) {
+        auto h = H.col(j);
+        for (int i = 0; i < j; ++i) {
+            const double upper = h[i], lower = h[i + 1];
+            h[i] = cosine[i] * upper + sine[i] * lower;
+            h[i + 1] = -sine[i] * upper + cosine[i] * lower;
+        }
+        const double diagonal = std::hypot(h[j], h[j + 1]);
+        if (diagonal == 0.0 || !std::isfinite(diagonal))
+            return diagonal;
+        cosine[j] = h[j] / diagonal;
+        sine[j] = h[j + 1] / diagonal;
+        h[j] = diagonal;
+        h[j + 1] = 0.0;
+        rhs[j + 1] = -sine[j] * rhs[j];
+        rhs[j] *= cosine[j];
+        return diagonal;
+    }
+
+    void back_substitute(int k) {
+        for (int j = k - 1; j >= 0; --j) {
+            rhs[j] /= H(j, j);
+            rhs.head(j) -= H.col(j).head(j) * rhs[j];
+        }
+    }
+
+    Eigen::MatrixXd H;
+    Eigen::VectorXd cosine, sine, rhs;
+};
+
+} // namespace
 
 LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                 const LinearSolveRequest& request) {
@@ -22,11 +58,11 @@ LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen
     double beta = residual.norm();
     const double tolerance = std::max(request.atol, request.rtol * b.norm());
 
-    const auto m = std::min<decltype(n)>({request.restart, n, request.maxiter});
+    const int m = static_cast<int>(std::min<decltype(n)>({request.restart, n, request.maxiter}));
     Eigen::MatrixXd V(n, m + 1), Z(n, m);
-    Eigen::MatrixXd H = Eigen::MatrixXd::Zero(m + 1, m);
-    Eigen::VectorXd w(n), y;
-    Eigen::VectorXd g = Eigen::VectorXd::Zero(m + 1);
+    HessenbergQR qr(m);
+    auto& H = qr.H;
+    Eigen::VectorXd w(n);
 
     LinearTimings timings;
     if (pc_ && beta > tolerance && m > 0) {
@@ -44,7 +80,8 @@ LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen
     int iterations = 0;
     while (beta > tolerance && iterations < request.maxiter) {
         V.col(0) = residual / beta;
-        g(0) = beta;
+        qr.rhs[0] = beta;
+        int k = 0;
         for (int j = 0; j < m && iterations < request.maxiter; ++j) {
             ++iterations;
             if (pc_) {
@@ -63,24 +100,28 @@ LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen
                 H(i, j) = V.col(i).dot(w);
                 w -= H(i, j) * V.col(i);
             }
-            H(j + 1, j) = w.norm();
+            const double next_norm = w.norm();
+            H(j + 1, j) = next_norm;
 
-            const int k = j + 1;
-            const auto Hk = H.topLeftCorner(k + 1, k);
-            const auto gk = g.head(k + 1);
-            const auto qr = Hk.colPivHouseholderQr();
-            if (qr.rank() == 0) {
+            const double diagonal = qr.rotate_column(j);
+            if (!std::isfinite(diagonal)) {
                 timings.solve_s = elapsed_seconds(start);
-                return {LinearSolveStatus::solve_failed, iterations, beta, timings};
+                return {LinearSolveStatus::nonfinite_solution, iterations, beta, timings};
             }
-            y = qr.solve(gk);
-            if ((gk - Hk * y).norm() <= tolerance || H(j + 1, j) == 0.0) {
+            if (diagonal == 0.0)
                 break;
-            }
-            V.col(j + 1) = w / H(j + 1, j);
+            k = j + 1;
+            if (std::abs(qr.rhs[k]) <= tolerance || next_norm == 0.0)
+                break;
+            V.col(j + 1) = w / next_norm;
         }
 
-        solution += Z.leftCols(y.size()) * y;
+        if (k == 0) {
+            timings.solve_s = elapsed_seconds(start);
+            return {LinearSolveStatus::solve_failed, iterations, beta, timings};
+        }
+        qr.back_substitute(k);
+        solution += Z.leftCols(k) * qr.rhs.head(k);
         residual = b - matrix * solution;
         beta = residual.norm();
     }
