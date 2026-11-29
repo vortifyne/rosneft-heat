@@ -14,12 +14,9 @@ public:
     void set_preconditioner_reuse(bool reuse) noexcept override;
     void reset() noexcept override;
 
-    SparseStorageOrder required_storage_order() const noexcept override {
-        return SparseStorageOrder::csr;
-    }
 
     // r_norm is the PETSc preconditioned residual norm.
-    LinearSolveResult solve(const SparseMatrix& A, const Vector& b, Vector& x,
+    LinearSolveResult solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                             const LinearSolveRequest& request) override;
 
 private:

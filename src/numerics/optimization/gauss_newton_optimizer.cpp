@@ -5,13 +5,13 @@
 #include <utility>
 
 LeastSquaresSolveResult GaussNewtonOptimizer::solve(const BoundedLeastSquaresProblem& problem,
-                                                    const Vector& initial,
+                                                    const Eigen::VectorXd& initial,
                                                     const LeastSquaresSolveRequest& request,
                                                     const LeastSquaresObserver& observe) {
     problem.validate(initial);
     request.validate();
 
-    Vector x = initial;
+    Eigen::VectorXd x = initial;
     Eigen::MatrixXd J;
     double initial_gradient_norm = 0.0;
     for (int iteration = 0;; ++iteration) {
@@ -31,11 +31,11 @@ LeastSquaresSolveResult GaussNewtonOptimizer::solve(const BoundedLeastSquaresPro
         if (within_errors)
             return finish(LeastSquaresStatus::within_errors);
 
-        const Eigen::VectorXd g = J.transpose() * r.native();
+        const Eigen::VectorXd g = J.transpose() * r;
         if (!g.allFinite())
             return finish(LeastSquaresStatus::failed);
         Eigen::VectorXd projected = g;
-        for (Vector::Index i = 0; i < x.size(); ++i)
+        for (Eigen::Index i = 0; i < x.size(); ++i)
             if ((x[i] == problem.lower_bounds[i] && g[i] > 0.0) ||
                 (x[i] == problem.upper_bounds[i] && g[i] < 0.0))
                 projected[i] = 0.0;
@@ -54,12 +54,12 @@ LeastSquaresSolveResult GaussNewtonOptimizer::solve(const BoundedLeastSquaresPro
         if (!H.allFinite())
             return finish(LeastSquaresStatus::failed);
         linear_solver_.compute(H);
-        Eigen::VectorXd next = x.native() + linear_solver_.solve(-g);
+        Eigen::VectorXd next = x + linear_solver_.solve(-g);
         if (!next.allFinite())
             return finish(LeastSquaresStatus::failed);
-        next = next.cwiseMax(problem.lower_bounds.native()).cwiseMin(problem.upper_bounds.native());
-        if (next == x.native())
+        next = next.cwiseMax(problem.lower_bounds).cwiseMin(problem.upper_bounds);
+        if (next == x)
             return finish(LeastSquaresStatus::failed);
-        x.native().swap(next);
+        x.swap(next);
     }
 }

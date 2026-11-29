@@ -16,8 +16,8 @@ TEST(HeatSystem1D, SolvesSteadyAndBdf1BalancesOnUnequalIntervals) {
     TimeIntegrator time;
     time.set_linear_solver({.method = LinearMethod::tdma});
 
-    const Vector initial{surface, surface};
-    Vector steady = initial;
+    const Eigen::VectorXd initial = Eigen::VectorXd::Constant(2, surface);
+    Eigen::VectorXd steady = initial;
     ASSERT_TRUE(time.nonlinear_solver().solve(system, steady, {}, {}).converged());
     EXPECT_NEAR(steady[0], surface + 0.5, 1e-10);
     EXPECT_NEAR(steady[1], surface + 2., 1e-10);
@@ -30,11 +30,10 @@ TEST(HeatSystem1D, SolvesSteadyAndBdf1BalancesOnUnequalIntervals) {
     EXPECT_NEAR(T[0], surface + 1. / 14., 1e-10);
     EXPECT_NEAR(T[1], surface + 11. / 28., 1e-10);
 
-    SparseMatrix A(2, 2, MatrixStorageFormat::tridiagonal);
+    Matrix A = TridiagonalMatrix{};
     system.assemble_matrix(NonlinearMethod::picard, dt, T, (T - initial) / dt, 1. / dt, A);
-    const Eigen::MatrixXd inverse = TdmaLinearSolver::solve_columns(A, Eigen::Matrix2d::Identity());
-    for (Eigen::Index j = 0; j < 2; ++j) {
-        const Vector column(inverse.col(j));
-        EXPECT_TRUE((A * column).native().isApprox(Eigen::Vector2d::Unit(j), 1e-12));
-    }
+    const auto& bands = std::get<TridiagonalMatrix>(A);
+    const auto inverse = TdmaLinearSolver::solve_columns(bands, Eigen::Matrix2d::Identity());
+    for (int j = 0; j < 2; ++j)
+        EXPECT_TRUE((bands * inverse.col(j)).isApprox(Eigen::Vector2d::Unit(j), 1e-12));
 }

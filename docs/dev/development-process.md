@@ -13,7 +13,7 @@ make docker-test
 Образ собирается один раз. Программы `basin_forward_solver` и `basin_inverse_solver`
 находятся в `build/docker/release/`.
 Для отладочной сборки используется `make docker-debug`, число параллельных заданий задаётся
-через `JOBS`. Цель `docker-test` запускает тесты численных методов и бассейновой задачи.
+через `JOBS`. Цель `docker-test` запускает тесты бассейновой задачи.
 Проверки Python запускаются отдельно: `uv run --frozen python -m unittest discover -s tests/tools`.
 
 Цели `local-release` и `local-test` собирают код без Docker. Для них нужны компилятор C++20,

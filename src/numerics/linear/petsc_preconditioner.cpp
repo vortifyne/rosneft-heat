@@ -17,9 +17,8 @@ struct PetscPreconditioner::Impl {
 PetscPreconditioner::PetscPreconditioner(int levels) : levels_(levels) {}
 PetscPreconditioner::~PetscPreconditioner() = default;
 
-void PetscPreconditioner::setup(const SparseMatrix& A) {
-    if (A.storage_order() != SparseStorageOrder::csr || !A.is_compressed() ||
-        A.rows() != A.cols() || A.rows() == 0)
+void PetscPreconditioner::setup(const CsrMatrix& A) {
+    if (!A.isCompressed() || A.rows() != A.cols() || A.rows() == 0)
         throw std::runtime_error("PETSc preconditioner requires a square compressed CSR matrix");
 
     PetscBool initialized = PETSC_FALSE;
@@ -29,7 +28,7 @@ void PetscPreconditioner::setup(const SparseMatrix& A) {
 
     auto work = std::make_unique<Impl>();
     PetscHandle<Mat, MatDestroy> matrix;
-    petsc_linear::create_matrix(A.native_csr(), matrix.out());
+    petsc_linear::create_matrix(A, matrix.out());
     check(PCCreate(PETSC_COMM_SELF, work->pc.out()));
     const auto pc = work->pc.get();
     check(PCSetOperators(pc, matrix.get(), matrix.get()));
@@ -45,7 +44,7 @@ void PetscPreconditioner::setup(const SparseMatrix& A) {
     impl_ = std::move(work);
 }
 
-void PetscPreconditioner::apply(const SparseMatrix&, Eigen::Ref<const Eigen::VectorXd> v,
+void PetscPreconditioner::apply(const CsrMatrix&, Eigen::Ref<const Eigen::VectorXd> v,
                                 Eigen::Ref<Eigen::VectorXd> z) {
     if (!impl_ || v.size() != impl_->size || z.size() != impl_->size)
         throw std::runtime_error("PETSc preconditioner and vector sizes must match");

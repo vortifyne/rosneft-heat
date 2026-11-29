@@ -8,8 +8,8 @@
 BasinHeatInverseSolver::BasinHeatInverseSolver(BasinObjective objective)
     : objective_(std::move(objective)) {}
 
-Vector BasinHeatInverseSolver::solve(const BasinHeatInverseSolveRequest& request,
-                                     const BasinInverseObserver& observe) {
+Eigen::VectorXd BasinHeatInverseSolver::solve(const BasinHeatInverseSolveRequest& request,
+                                              const BasinInverseObserver& observe) {
     const auto& space = objective_.parameter_space();
     const BoundedLeastSquaresProblem problem{
         .lower_bounds = space.normalized_lower_bounds(),
@@ -17,13 +17,13 @@ Vector BasinHeatInverseSolver::solve(const BasinHeatInverseSolveRequest& request
         .residual_count =
             objective_.observations().size() + space.gradient_penalty_size(request.regularization),
         .objective =
-            [&](const Vector& eta, double tolerance, Eigen::MatrixXd* jacobian) {
+            [&](const Eigen::VectorXd& eta, double tolerance, Eigen::MatrixXd* jacobian) {
                 return objective_.evaluate(eta, tolerance, jacobian, request.regularization);
             },
     };
-    const Vector initial = space.to_normalized(request.initial_parameters);
-    const auto report = [&](int iteration, int evaluation, const Vector& eta,
-                            const Vector& residuals) {
+    const Eigen::VectorXd initial = space.to_normalized(request.initial_parameters);
+    const auto report = [&](int iteration, int evaluation, const Eigen::VectorXd& eta,
+                            const Eigen::VectorXd& residuals) {
         if (observe)
             observe(iteration, evaluation, space.to_physical(eta), residuals);
     };

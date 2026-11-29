@@ -1,8 +1,8 @@
 #pragma once
 
-#include "numerics/algebra/vector.hpp"
+#include <Eigen/Core>
 
 struct TimeSnapshot {
     double t;
-    Vector u;
+    Eigen::VectorXd u;
 };

@@ -26,15 +26,14 @@ BasinHeatParameterSpace read_basin_parameters(const std::filesystem::path& path)
     }
     if (!input.eof())
         throw std::runtime_error("Cannot read parameters: " + path.string());
-    return {std::move(ages), Vector(Eigen::Map<const Eigen::VectorXd>(
-                                 fluxes.data(), static_cast<Vector::Index>(fluxes.size())))};
+    return {std::move(ages), Eigen::Map<const Eigen::VectorXd>(fluxes.data(), fluxes.size())};
 }
 
 void write_basin_parameters(const std::filesystem::path& path,
                             const BasinHeatParameterSpace& space) {
     std::ofstream output(path);
     output << "age_ma,basal_heat_flux_mw_m2\n" << std::setprecision(17);
-    for (Vector::Index i = 0; i < space.values().size(); ++i)
+    for (Eigen::Index i = 0; i < space.values().size(); ++i)
         output << space.ages_ma()[static_cast<std::size_t>(i)] << ',' << space.values()[i] * 1e3
                << '\n';
     output.close();

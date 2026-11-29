@@ -133,8 +133,8 @@ int main(int argc, char* argv[]) {
             if (!initial_path.empty())
                 forward.set_parameters(read_basin_parameters(initial_path));
             if (initial_path.empty() || section) {
-                Vector initial(forward.parameter_space().values().size());
-                initial.set_constant(initial_flux / 1000.0);
+                Eigen::VectorXd initial(forward.parameter_space().values().size());
+                initial.setConstant(initial_flux / 1000.0);
                 forward.set_parameters(std::move(initial));
             }
             if (section) {
@@ -156,10 +156,10 @@ int main(int argc, char* argv[]) {
                 else
                     ++reflectance_count;
             }
-            const auto count_within_errors = [points](const Vector& r) {
+            const auto count_within_errors = [points](const Eigen::VectorXd& r) {
                 int temperature = 0, reflectance = 0;
                 for (std::size_t j = 0; j < points.size(); ++j) {
-                    if (std::abs(r[static_cast<Vector::Index>(j)]) > 1.0)
+                    if (std::abs(r[j]) > 1.0)
                         continue;
                     if (points[j].kind == BasinObservable::temperature)
                         ++temperature;
@@ -177,21 +177,22 @@ int main(int argc, char* argv[]) {
                         "temperature_in_tolerance,temperature_count,"
                         "reflectance_in_tolerance,reflectance_count,elapsed_s\n"
                      << std::setprecision(17);
-            const Vector parameters = solver.solve(
-                request, [&](int iteration, int evaluation, const Vector&, const Vector& r) {
+            const Eigen::VectorXd parameters =
+                solver.solve(request, [&](int iteration, int evaluation, const Eigen::VectorXd&,
+                                          const Eigen::VectorXd& r) {
                     const double elapsed = elapsed_seconds(start);
                     const double value = least_squares_objective(r);
                     const auto normalized = objective.residuals_in_error_units(r);
                     const auto [temperature_inside, reflectance_inside] =
                         count_within_errors(normalized);
                     progress << iteration << ',' << evaluation << ',' << value << ','
-                             << normalized.infinity_norm() << ',' << temperature_inside << ','
-                             << temperature_count << ',' << reflectance_inside << ','
+                             << normalized.lpNorm<Eigen::Infinity>() << ',' << temperature_inside
+                             << ',' << temperature_count << ',' << reflectance_inside << ','
                              << reflectance_count << ',' << elapsed << '\n'
                              << std::flush;
                     std::cout << "Iteration " << iteration << ", forward " << evaluation
                               << ": objective=" << value
-                              << "; max residual=" << normalized.infinity_norm()
+                              << "; max residual=" << normalized.lpNorm<Eigen::Infinity>()
                               << "; T=" << temperature_inside << '/' << temperature_count
                               << "; Ro=" << reflectance_inside << '/' << reflectance_count
                               << "; elapsed=" << elapsed << " s\n"
@@ -206,7 +207,7 @@ int main(int argc, char* argv[]) {
             std::ofstream comparison(output / "observations.csv");
             comparison << "kind,well,x,z,observed,calculated,error,normalized_residual\n"
                        << std::setprecision(17);
-            Vector::Index i = 0;
+            Eigen::Index i = 0;
             for (const auto& point : points) {
                 const bool temperature = point.kind == BasinObservable::temperature;
                 const double observed = point.value - (temperature ? 273.15 : 0.0);
@@ -222,7 +223,7 @@ int main(int argc, char* argv[]) {
                     << "\nparameters=" << parameters.size() << "\nobservations=" << points.size()
                     << "\nregularization=" << request.regularization
                     << "\nobjective=" << result.objective
-                    << "\nmax_normalized_residual=" << normalized.infinity_norm()
+                    << "\nmax_normalized_residual=" << normalized.lpNorm<Eigen::Infinity>()
                     << "\ntemperature_in_tolerance=" << temperature_inside
                     << "\ntemperature_count=" << temperature_count
                     << "\nreflectance_in_tolerance=" << reflectance_inside
@@ -232,7 +233,7 @@ int main(int argc, char* argv[]) {
                     << "\nelapsed_s=" << elapsed_seconds(start) << '\n';
             std::cout << "Finished: " << termination(result.status)
                       << "; objective=" << result.objective
-                      << "; max residual=" << normalized.infinity_norm()
+                      << "; max residual=" << normalized.lpNorm<Eigen::Infinity>()
                       << "; T=" << temperature_inside << '/' << temperature_count
                       << "; Ro=" << reflectance_inside << '/' << reflectance_count << '\n';
             if (save_forward) {

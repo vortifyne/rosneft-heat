@@ -135,14 +135,14 @@ BasinForwardSolver& BasinObjective::forward_solver() noexcept {
     return forward_;
 }
 
-Vector BasinObjective::residuals_in_error_units(Vector weighted) const {
+Eigen::VectorXd BasinObjective::residuals_in_error_units(Eigen::VectorXd weighted) const {
     return observations_.residuals_in_error_units(std::move(weighted));
 }
 
-LeastSquaresEvaluation BasinObjective::evaluate(const Vector& eta, double tolerance,
+LeastSquaresEvaluation BasinObjective::evaluate(const Eigen::VectorXd& eta, double tolerance,
                                                 Eigen::MatrixXd* jacobian, double regularization) {
     forward_.set_parameters(parameter_space().to_physical(eta));
-    Vector residuals = forward_.solve_at_wells(interpolation_, jacobian, &eta);
+    Eigen::VectorXd residuals = forward_.solve_at_wells(interpolation_, jacobian, &eta);
     if (jacobian && jacobian->cols() != eta.size())
         throw std::runtime_error("Unexpected basin Jacobian column count");
     auto evaluation = observations_.evaluate_predictions(std::move(residuals), tolerance, jacobian);

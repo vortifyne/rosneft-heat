@@ -9,8 +9,8 @@ public:
     explicit PetscPreconditioner(int levels = 0);
     ~PetscPreconditioner() override;
 
-    void setup(const SparseMatrix& A) override;
-    void apply(const SparseMatrix& A, Eigen::Ref<const Eigen::VectorXd> v,
+    void setup(const CsrMatrix& A) override;
+    void apply(const CsrMatrix& A, Eigen::Ref<const Eigen::VectorXd> v,
                Eigen::Ref<Eigen::VectorXd> z) override;
 
 private:

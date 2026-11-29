@@ -6,8 +6,8 @@
 #include "basin/inverse/basin_heat_parameter_space.hpp"
 #include "basin/io/basin_input.hpp"
 #include "basin/mesh/col_epoch_grid.hpp"
-#include "numerics/algebra/vector.hpp"
 
+#include <Eigen/Core>
 #include <array>
 #include <filesystem>
 #include <functional>
@@ -31,7 +31,7 @@ public:
     BasinForwardSolver(BasinInput input, BasinForwardSettings settings = {});
 
     void set_parameters(BasinHeatParameterSpace space);
-    void set_parameters(Vector parameters);
+    void set_parameters(Eigen::VectorXd parameters);
     [[nodiscard]] const BasinHeatParameterSpace& parameter_space() const noexcept {
         return parameter_space_;
     }
@@ -41,27 +41,29 @@ public:
     void final_temperature_nodes(std::span<const double> T, std::span<double> node_T) const;
 
     // Stationary fields on the initial configuration grid. Set flux parameters to request dT/deta.
-    [[nodiscard]] Vector solve_initial_temperature(Eigen::MatrixXd* jacobian = nullptr,
-                                                   Eigen::MatrixXd* face_jacobian = nullptr) const;
+    [[nodiscard]] Eigen::VectorXd
+    solve_initial_temperature(Eigen::MatrixXd* jacobian = nullptr,
+                              Eigen::MatrixXd* face_jacobian = nullptr) const;
     [[nodiscard]] const ColGrid& epoch_initial_grid(std::size_t epoch) const {
         return epochs_.at(epoch).initial_grid;
     }
     // One BDF1 step within an epoch and flux interval. T and the optional cell Jacobian are in/out.
     void advance_temperature_step(std::size_t epoch, double age_begin_ma, double age_end_ma,
-                                  const Vector& eta, Vector& T, Eigen::MatrixXd* jacobian = nullptr,
+                                  const Eigen::VectorXd& eta, Eigen::VectorXd& T,
+                                  Eigen::MatrixXd* jacobian = nullptr,
                                   Eigen::MatrixXd* face_jacobian = nullptr) const;
 
     [[nodiscard]] BasinForwardResult solve(const BasinObserver& observe = {}) const;
     // Optional Jacobian of the sampled T and Ro with respect to normalized flux parameters.
-    [[nodiscard]] Vector solve_at_wells(std::span<const BasinWellSample> samples,
-                                        Eigen::MatrixXd* jacobian = nullptr,
-                                        const Vector* eta = nullptr) const;
+    [[nodiscard]] Eigen::VectorXd solve_at_wells(std::span<const BasinWellSample> samples,
+                                                 Eigen::MatrixXd* jacobian = nullptr,
+                                                 const Eigen::VectorXd* eta = nullptr) const;
     [[nodiscard]] BasinForwardResult solve(const std::filesystem::path& output_directory,
                                            const BasinObserver& observe = {}) const;
 
 private:
     struct DdmFields {
-        Vector eta;
+        Eigen::VectorXd eta;
         Eigen::MatrixXd S, Z, face_S;
     };
     void final_temperature_nodes(std::span<const double> T, std::span<double> node_T,

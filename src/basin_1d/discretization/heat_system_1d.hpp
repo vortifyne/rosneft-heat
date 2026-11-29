@@ -16,23 +16,26 @@ public:
         return true;
     }
 
-    void assemble_residual(const Vector& T, Vector& r) const override;
-    void assemble_residual(double t, const Vector& T, const Vector& dT_dt,
-                           Vector& r) const override;
-    void assemble_matrix(NonlinearMethod method, double t, const Vector& T, const Vector& dT_dt,
-                         double alpha, SparseMatrix& A) const override;
+    void assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& r) const override;
+    void assemble_residual(double t, const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
+                           Eigen::VectorXd& r) const override;
+    void assemble_matrix(NonlinearMethod method, double t, const Eigen::VectorXd& T,
+                         const Eigen::VectorXd& dT_dt, double alpha, Matrix& A) const override;
 
-    Eigen::MatrixXd assemble_ddm(const Vector& T, double alpha, const Eigen::MatrixXd& previous,
-                                 const Vector& dq, SparseMatrix& A) const;
-    Vector face_temperatures(const Vector& T, double end_flux, const Eigen::MatrixXd& S,
-                             const Vector& dq, Eigen::MatrixXd* face_S) const;
+    Eigen::MatrixXd assemble_ddm(const Eigen::VectorXd& T, double alpha,
+                                 const Eigen::MatrixXd& previous, const Eigen::VectorXd& dq,
+                                 TridiagonalMatrix& A) const;
+    Eigen::VectorXd face_temperatures(const Eigen::VectorXd& T, double end_flux,
+                                      const Eigen::MatrixXd& S, const Eigen::VectorXd& dq,
+                                      Eigen::MatrixXd* face_S) const;
 
 private:
-    void assemble_picard_matrix(const Vector& T, SparseMatrix& A) const override;
-    void assemble_newton_matrix(const Vector&, SparseMatrix&) const override;
-    void update_coefficients(const Vector& T) const;
-    void assemble_balance(const Vector& T, const Vector* dT_dt, Vector& r) const;
-    void assemble_bands(const Vector& T, double alpha, SparseMatrix& A) const;
+    void assemble_picard_matrix(const Eigen::VectorXd& T, Matrix& A) const override;
+    void assemble_newton_matrix(const Eigen::VectorXd&, Matrix&) const override;
+    void update_coefficients(const Eigen::VectorXd& T) const;
+    void assemble_balance(const Eigen::VectorXd& T, const Eigen::VectorXd* dT_dt,
+                          Eigen::VectorXd& r) const;
+    void assemble_bands(const Eigen::VectorXd& T, double alpha, TridiagonalMatrix& bands) const;
 
     std::span<const double> porosity_;
     std::span<const LithotypeProperties* const> lithotypes_;

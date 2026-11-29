@@ -1,8 +1,9 @@
 #pragma once
 
-#include "numerics/algebra/sparse_matrix.hpp"
-#include "numerics/algebra/vector.hpp"
+#include "numerics/algebra/matrix.hpp"
 #include "numerics/nonlinear/nonlinear_method.hpp"
+
+#include <Eigen/Core>
 
 class SemiDiscreteSystem {
 public:
@@ -12,10 +13,10 @@ public:
         return false;
     }
 
-    virtual void assemble_residual(double t, const Vector& u, const Vector& du_dt,
-                                   Vector& r) const = 0;
+    virtual void assemble_residual(double t, const Eigen::VectorXd& u, const Eigen::VectorXd& du_dt,
+                                   Eigen::VectorXd& r) const = 0;
 
     // d(du_dt)/du = alpha * I.
-    virtual void assemble_matrix(NonlinearMethod method, double t, const Vector& u,
-                                 const Vector& du_dt, double alpha, SparseMatrix& A) const = 0;
+    virtual void assemble_matrix(NonlinearMethod method, double t, const Eigen::VectorXd& u,
+                                 const Eigen::VectorXd& du_dt, double alpha, Matrix& A) const = 0;
 };

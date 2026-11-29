@@ -6,18 +6,19 @@
 #include <limits>
 #include <stdexcept>
 
-LinearSolveResult FGMRES::solve(const SparseMatrix& A, const Vector& b, Vector& x,
+LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                 const LinearSolveRequest& request) {
     const auto n = b.size();
-    if (n == 0 || A.rows() != n || A.cols() != n || A.storage_order() != SparseStorageOrder::csr ||
-        x.size() != n || !x.all_finite() || request.maxiter < 0 || !std::isfinite(request.rtol) ||
-        request.rtol < 0 || !std::isfinite(request.atol) || request.atol < 0) {
+    const auto* csr = std::get_if<CsrMatrix>(&A);
+    if (n == 0 || !csr || csr->rows() != n || csr->cols() != n || x.size() != n || !x.allFinite() ||
+        request.maxiter < 0 || !std::isfinite(request.rtol) || request.rtol < 0 ||
+        !std::isfinite(request.atol) || request.atol < 0) {
         return {LinearSolveStatus::invalid_input, 0, std::numeric_limits<double>::infinity()};
     }
 
-    const auto& matrix = A.native_csr();
-    Eigen::VectorXd solution = x.native();
-    Eigen::VectorXd residual = b.native() - matrix * solution;
+    const auto& matrix = *csr;
+    Eigen::VectorXd solution = x;
+    Eigen::VectorXd residual = b - matrix * solution;
     double beta = residual.norm();
     const double tolerance = std::max(request.atol, request.rtol * b.norm());
 
@@ -32,7 +33,7 @@ LinearSolveResult FGMRES::solve(const SparseMatrix& A, const Vector& b, Vector& 
     if (pc_ && beta > tolerance && m > 0) {
         const auto start = Clock::now();
         try {
-            pc_->setup(A);
+            pc_->setup(matrix);
         } catch (const std::runtime_error&) {
             timings.setup_s = elapsed_seconds(start);
             return {LinearSolveStatus::factorization_failed, 0, beta, timings};
@@ -49,7 +50,7 @@ LinearSolveResult FGMRES::solve(const SparseMatrix& A, const Vector& b, Vector& 
             ++iterations;
             if (pc_) {
                 try {
-                    pc_->apply(A, V.col(j), Z.col(j));
+                    pc_->apply(matrix, V.col(j), Z.col(j));
                 } catch (const std::runtime_error&) {
                     timings.solve_s = elapsed_seconds(start);
                     return {LinearSolveStatus::factorization_failed, iterations, beta, timings};
@@ -81,7 +82,7 @@ LinearSolveResult FGMRES::solve(const SparseMatrix& A, const Vector& b, Vector& 
         }
 
         solution += Z.leftCols(y.size()) * y;
-        residual = b.native() - matrix * solution;
+        residual = b - matrix * solution;
         beta = residual.norm();
     }
 
@@ -92,6 +93,6 @@ LinearSolveResult FGMRES::solve(const SparseMatrix& A, const Vector& b, Vector& 
     if (beta > tolerance) {
         return {LinearSolveStatus::maxiter, iterations, beta, timings};
     }
-    x.native().swap(solution);
+    x.swap(solution);
     return {LinearSolveStatus::converged, iterations, beta, timings};
 }

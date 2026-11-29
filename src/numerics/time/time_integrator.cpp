@@ -18,7 +18,7 @@ TimeIntegrator::~TimeIntegrator() = default;
 TimeIntegrator::TimeIntegrator(TimeIntegrator&&) noexcept = default;
 TimeIntegrator& TimeIntegrator::operator=(TimeIntegrator&&) noexcept = default;
 
-void TimeIntegrator::set_initial_solution(double t0, const Vector& u0) {
+void TimeIntegrator::set_initial_solution(double t0, const Eigen::VectorXd& u0) {
     if (!std::isfinite(t0)) {
         throw std::invalid_argument("Initial time must be finite");
     }
@@ -113,7 +113,7 @@ TimeIntegrationResult TimeIntegrator::advance_to(const SemiDiscreteSystem& syste
 
         if (pc_reuse_ == PcReuse::step)
             reset_linear_solver();
-        Vector u = history_.current().u;
+        Eigen::VectorXd u = history_.current().u;
         auto nonlinear_system = scheme_->make_nonlinear_system(system, history_, t_next);
         const NonlinearSolveResult nonlinear_result =
             nonlinear_solver_.solve(*nonlinear_system, u, nonlinear, linear);

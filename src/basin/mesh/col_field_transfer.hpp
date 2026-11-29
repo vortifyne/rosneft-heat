@@ -1,7 +1,6 @@
 #pragma once
 
-#include "numerics/algebra/vector.hpp"
-
+#include <Eigen/Core>
 #include <Eigen/SparseCore>
 #include <cstddef>
 #include <span>
@@ -29,8 +28,9 @@ using ColTransferOperator = Eigen::SparseMatrix<double, Eigen::RowMajor>;
 
 // Cell-centred interpolation: linear in z in each source column, then in x.
 // Temperature is linearly extrapolated beyond the outer source centres.
-[[nodiscard]] Vector interpolate_temperature(const ColGrid& old_grid, const ColGrid& new_grid,
-                                             const Vector& old_T);
+[[nodiscard]] Eigen::VectorXd interpolate_temperature(const ColGrid& old_grid,
+                                                      const ColGrid& new_grid,
+                                                      const Eigen::VectorXd& old_T);
 
 // I[node * reaction_count + reaction] uses layer-local maturity nodes. Endpoints
 // transfer by layer side, while interiors interpolate in depth within the same

@@ -4,15 +4,14 @@
 #include <tdma/tdma.hpp>
 
 namespace {
-template <class Dense> LinearSolveResult solve_in_place(const SparseMatrix& A, Dense& rhs) {
+template <class Dense>
+LinearSolveResult solve_in_place(const TridiagonalMatrix& bands, Dense& rhs) {
     LinearSolveResult result{.status = LinearSolveStatus::invalid_input,
                              .iterations = 0,
                              .r_norm = std::numeric_limits<double>::infinity()};
-    if (A.storage_order() != MatrixStorageFormat::tridiagonal || A.rows() == 0 ||
-        rhs.rows() != A.rows() || rhs.cols() == 0 || !rhs.allFinite())
+    if (bands.rows() == 0 || rhs.rows() != bands.rows() || rhs.cols() == 0 || !rhs.allFinite())
         return result;
 
-    const auto& bands = A.native_tridiagonal();
     tdma::PivotingSolver<double> solver;
     try {
         solver.compute({bands.lower(), bands.diagonal(), bands.upper()});
@@ -43,16 +42,19 @@ template <class Dense> LinearSolveResult solve_in_place(const SparseMatrix& A, D
 }
 } // namespace
 
-LinearSolveResult TdmaLinearSolver::solve(const SparseMatrix& A, const Vector& b, Vector& x,
-                                          const LinearSolveRequest&) {
-    Vector candidate = b;
-    const auto result = solve_in_place(A, candidate.native());
+LinearSolveResult TdmaLinearSolver::solve(const Matrix& A, const Eigen::VectorXd& b,
+                                          Eigen::VectorXd& x, const LinearSolveRequest&) {
+    const auto* bands = std::get_if<TridiagonalMatrix>(&A);
+    if (!bands)
+        return {LinearSolveStatus::invalid_input, 0, std::numeric_limits<double>::infinity()};
+    Eigen::VectorXd candidate = b;
+    const auto result = solve_in_place(*bands, candidate);
     if (result.status == LinearSolveStatus::converged)
         x = std::move(candidate);
     return result;
 }
 
-Eigen::MatrixXd TdmaLinearSolver::solve_columns(const SparseMatrix& A, Eigen::MatrixXd rhs) {
+Eigen::MatrixXd TdmaLinearSolver::solve_columns(const TridiagonalMatrix& A, Eigen::MatrixXd rhs) {
     const auto result = solve_in_place(A, rhs);
     if (result.status != LinearSolveStatus::converged)
         throw std::runtime_error("TDMA multiple-RHS solve failed, status " +

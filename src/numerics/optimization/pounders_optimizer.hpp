@@ -4,7 +4,8 @@
 
 class PoundersOptimizer {
 public:
-    LeastSquaresSolveResult solve(const BoundedLeastSquaresProblem& problem, const Vector& x0,
+    LeastSquaresSolveResult solve(const BoundedLeastSquaresProblem& problem,
+                                  const Eigen::VectorXd& x0,
                                   const LeastSquaresSolveRequest& request,
                                   const LeastSquaresObserver& observe = {}) const;
 };

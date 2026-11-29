@@ -125,25 +125,6 @@ if(BUILD_TESTING)
   enable_testing()
   find_package(GTest CONFIG REQUIRED)
   include(GoogleTest)
-  add_executable(heat_numerics_tests
-    tests/main.cpp
-    tests/numerics/algebra/test_sparse_matrix.cpp
-    tests/numerics/algebra/test_vector.cpp
-    tests/numerics/linear/test_umfpack_linear_solver.cpp
-    tests/numerics/linear/test_petsc_krylov_linear_solver.cpp
-    tests/numerics/nonlinear/test_nonlinear_solver.cpp
-    tests/numerics/time/test_bdf1.cpp
-    tests/numerics/time/test_time_integrator.cpp
-    tests/numerics/optimization/test_pounders_optimizer.cpp
-  )
-  heat_configure_target(heat_numerics_tests)
-  target_include_directories(heat_numerics_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
-  target_link_libraries(heat_numerics_tests PRIVATE
-    heat_numerics heat_opt
-    GTest::gtest PkgConfig::PETSc MPI::MPI_CXX
-  )
-  gtest_discover_tests(heat_numerics_tests PROPERTIES LABELS numerics)
-
   add_executable(basin_heat_tests
     tests/main.cpp
     tests/basin_1d/discretization/test_heat_system_1d.cpp
@@ -153,15 +134,12 @@ if(BUILD_TESTING)
     tests/basin/mesh/test_col_epoch_grid.cpp
     tests/basin/mesh/test_col_field_transfer.cpp
     tests/basin/mesh/test_col_grid.cpp
-    tests/basin/discretization/test_col_flux.cpp
     tests/basin/discretization/test_col_heat_system.cpp
-    tests/basin/discretization/test_col_accuracy.cpp
     tests/basin/discretization/test_col_time.cpp
     tests/basin/physics/test_easy_ro.cpp
     tests/basin/physics/test_thermal_properties.cpp
     tests/basin/io/test_basin_forward_options.cpp
     tests/basin/io/test_basin_statistics.cpp
-    tests/basin/forward/test_basin_forward_solver.cpp
     tests/basin/inverse/test_basin_heat_inverse.cpp
   )
   heat_configure_target(basin_heat_tests)

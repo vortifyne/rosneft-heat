@@ -174,7 +174,7 @@ void interpolate_horizontal_temperature(const ColGrid& grid, std::span<const dou
 
 Eigen::MatrixXd horizontal_face_sensitivities(const ColGrid& grid, std::span<const double> lambda,
                                               const Eigen::MatrixXd& cell_S,
-                                              const Vector& dq_deta) {
+                                              const Eigen::VectorXd& dq_deta) {
     if (cell_S.rows() != static_cast<Eigen::Index>(grid.cells.size()) ||
         cell_S.cols() != dq_deta.size())
         throw std::invalid_argument("Invalid cell sensitivity dimensions");

@@ -20,7 +20,7 @@ void NonlinearSolver::set_linear_solver(LinearSolverOptions options) {
     linear_options_ = options;
 }
 
-NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vector& x,
+NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Eigen::VectorXd& x,
                                             const NonlinearSolveRequest& request,
                                             const LinearSolveRequest& linear_request) {
     const auto solve_start = Clock::now();
@@ -40,12 +40,12 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vecto
                                     .last_linear_status = last_linear_status,
                                     .timings = timings};
     };
-    Vector r;
+    Eigen::VectorXd r;
     auto start = Clock::now();
     system.assemble_residual(x, r);
     timings.assembly.residual_s += elapsed_seconds(start);
 
-    if (!r.all_finite()) {
+    if (!r.allFinite()) {
         return finish(NonlinearSolveStatus::nonfinite_residual, 0,
                       std::numeric_limits<double>::infinity());
     }
@@ -55,9 +55,9 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vecto
         return finish(NonlinearSolveStatus::converged_residual_absolute, 0, r0_norm);
     }
 
-    SparseMatrix A(x.size(), x.size(), linear_solver_->required_storage_order());
-    Vector b(x.size());
-    Vector dx(x.size());
+    Matrix A = linear_solver_->make_matrix();
+    Eigen::VectorXd b(x.size());
+    Eigen::VectorXd dx(x.size());
     auto linear_step = linear_request;
     const bool fixed_pattern = system.has_fixed_matrix_pattern();
     for (int iteration = 0; iteration < request.maxiter; ++iteration) {
@@ -65,10 +65,10 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vecto
         system.assemble_matrix(request.method, x, A);
         timings.assembly.matrix_s += elapsed_seconds(start);
 
-        b.native() = -r.native();
+        b = -r;
         linear_step.new_pattern = iteration == 0 || !fixed_pattern;
         linear_step.new_solve = iteration == 0;
-        dx.set_zero();
+        dx.setZero();
         start = Clock::now();
         const LinearSolveResult linear_result = linear_solver_->solve(A, b, dx, linear_step);
         timings.linear_s += elapsed_seconds(start);
@@ -80,13 +80,13 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vecto
             return finish(NonlinearSolveStatus::linear_solve_failed, iteration, r.norm());
         }
 
-        Vector x_new = x + dx;
-        Vector r_new;
+        Eigen::VectorXd x_new = x + dx;
+        Eigen::VectorXd r_new;
         start = Clock::now();
         system.assemble_residual(x_new, r_new);
         timings.assembly.residual_s += elapsed_seconds(start);
 
-        if (!r_new.all_finite()) {
+        if (!r_new.allFinite()) {
             return finish(NonlinearSolveStatus::nonfinite_residual, iteration + 1,
                           std::numeric_limits<double>::infinity());
         }

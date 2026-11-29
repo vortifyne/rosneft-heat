@@ -11,11 +11,7 @@ public:
     explicit FGMRES(std::unique_ptr<Preconditioner> pc = nullptr) noexcept
         : LinearSolver(LinearSolverType::iterative), pc_(std::move(pc)) {}
 
-    SparseStorageOrder required_storage_order() const noexcept override {
-        return SparseStorageOrder::csr;
-    }
-
-    LinearSolveResult solve(const SparseMatrix& A, const Vector& b, Vector& x,
+    LinearSolveResult solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                             const LinearSolveRequest& request) override;
 
 private:

@@ -22,12 +22,13 @@ public:
     explicit BasinHeatObservationData(std::vector<BasinObservation> points);
     static BasinHeatObservationData read(const std::filesystem::path& path);
 
-    [[nodiscard]] Vector::Index size() const noexcept;
+    [[nodiscard]] Eigen::Index size() const noexcept;
     [[nodiscard]] std::span<const BasinObservation> points() const noexcept;
 
-    [[nodiscard]] LeastSquaresEvaluation evaluate_predictions(Vector predictions, double tolerance,
+    [[nodiscard]] LeastSquaresEvaluation evaluate_predictions(Eigen::VectorXd predictions,
+                                                              double tolerance,
                                                               Eigen::MatrixXd* jacobian) const;
-    [[nodiscard]] Vector residuals_in_error_units(Vector weighted) const;
+    [[nodiscard]] Eigen::VectorXd residuals_in_error_units(Eigen::VectorXd weighted) const;
 
 private:
     [[nodiscard]] double group_scale(BasinObservable kind) const noexcept;

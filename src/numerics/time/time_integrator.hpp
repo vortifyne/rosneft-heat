@@ -43,7 +43,7 @@ public:
     TimeIntegrator(TimeIntegrator&&) noexcept;
     TimeIntegrator& operator=(TimeIntegrator&&) noexcept;
 
-    void set_initial_solution(double t0, const Vector& u0);
+    void set_initial_solution(double t0, const Eigen::VectorXd& u0);
     void set_timestep(double dt);
     void set_linear_solver(LinearSolverOptions options);
     void set_preconditioner_reuse(PcReuse reuse) noexcept;

@@ -21,18 +21,18 @@ SectionEpoch1D static_mesh(const SectionConfig1D& cfg, double dz) {
 }
 
 struct Fields {
-    Vector T;
+    Eigen::VectorXd T;
     Eigen::MatrixXd S, Z;
     std::vector<double> I;
 };
 
 struct FaceFields {
-    Vector T;
+    Eigen::VectorXd T;
     Eigen::MatrixXd S;
 };
 
 FaceFields material_nodes(const SectionLayout& layout, const FaceFields& faces) {
-    FaceFields nodes{Vector(layout.node_faces.size()),
+    FaceFields nodes{Eigen::VectorXd(layout.node_faces.size()),
                      Eigen::MatrixXd(layout.node_faces.size(), faces.S.cols())};
     for (std::size_t i = 0; i < layout.node_faces.size(); ++i) {
         nodes.T[i] = faces.T[layout.node_faces[i]];
@@ -41,13 +41,14 @@ FaceFields material_nodes(const SectionLayout& layout, const FaceFields& faces) 
     }
     return nodes;
 }
-std::span<const double> values(const Vector& v) {
-    return {v.native().data(), static_cast<std::size_t>(v.size())};
+std::span<const double> values(const Eigen::VectorXd& v) {
+    return {v.data(), static_cast<std::size_t>(v.size())};
 }
 
-Vector sample(std::span<const BasinObservation> points, const SectionLayout& layout,
-              std::span<const double> z, const SectionConfig1D& config, const Fields& state,
-              const FaceFields& faces, const EasyRoModel& ro, Eigen::MatrixXd* J) {
+Eigen::VectorXd sample(std::span<const BasinObservation> points, const SectionLayout& layout,
+                       std::span<const double> z, const SectionConfig1D& config,
+                       const Fields& state, const FaceFields& faces, const EasyRoModel& ro,
+                       Eigen::MatrixXd* J) {
     std::vector<double> reflectance(layout.node_faces.size());
     ro.reflectance(state.I, reflectance);
     Eigen::MatrixXd dRo;
@@ -55,7 +56,7 @@ Vector sample(std::span<const BasinObservation> points, const SectionLayout& lay
         dRo = ro.reflectance_sensitivities(state.I, reflectance, state.Z);
         J->resize(points.size(), state.S.cols());
     }
-    Vector result(points.size());
+    Eigen::VectorXd result(points.size());
     for (std::size_t i = 0; i < points.size(); ++i) {
         const double observed_depth = points[i].z;
         if (!(observed_depth >= config.contacts.front() &&
@@ -158,14 +159,15 @@ void BasinForwardSolver1D::Stage::update_porosity(std::span<const double> z, dou
     }
 }
 
-Vector BasinForwardSolver1D::solve_at_wells(std::span<const BasinObservation> observations,
-                                            const BasinHeatParameterSpace& space, const Vector& eta,
-                                            Eigen::MatrixXd* jacobian) const {
+Eigen::VectorXd BasinForwardSolver1D::solve_at_wells(std::span<const BasinObservation> observations,
+                                                     const BasinHeatParameterSpace& space,
+                                                     const Eigen::VectorXd& eta,
+                                                     Eigen::MatrixXd* jacobian) const {
     const auto& knots = space.ages_ma();
     if (knots.front() != stages_.front().age0 || knots.back() != stages_.back().age1)
         throw std::invalid_argument("Flux knots must span the 1D basin history");
     BasinHeatParameterSpace history(knots, space.to_physical(eta));
-    Vector dq;
+    Eigen::VectorXd dq;
     const auto flux = [&](double age) {
         return jacobian ? space.at(age, eta, dq) : history.at(age);
     };
@@ -185,7 +187,7 @@ Vector BasinForwardSolver1D::solve_at_wells(std::span<const BasinObservation> ob
                                 std::lerp(stage.surface0, stage.surface1, theta), q);
         };
         const auto solve_sensitivities = [&](const HeatSystem1D& system, double alpha) {
-            SparseMatrix A(state.T.size(), state.T.size(), MatrixStorageFormat::tridiagonal);
+            TridiagonalMatrix A;
             auto rhs = system.assemble_ddm(state.T, alpha, state.S, dq, A);
             state.S = TdmaLinearSolver::solve_columns(A, std::move(rhs));
         };
@@ -200,7 +202,7 @@ Vector BasinForwardSolver1D::solve_at_wells(std::span<const BasinObservation> ob
         auto initial = system_at(0., q);
         if (index == 0) {
             state.T.resize(rocks.size());
-            state.T.set_constant(stage.surface0);
+            state.T.setConstant(stage.surface0);
             if (!integrator.nonlinear_solver()
                      .solve(initial, state.T, settings_.nonlinear, settings_.linear)
                      .converged())
@@ -213,7 +215,7 @@ Vector BasinForwardSolver1D::solve_at_wells(std::span<const BasinObservation> ob
             continue;
         }
         const auto& transfer = stage.transfer;
-        state.T = Vector(transfer.temperature * state.T.native());
+        state.T = (transfer.temperature * state.T).eval();
         state.I = apply_maturity_transfer(transfer.maturity, state.I, easy_ro_.reaction_count());
         if (jacobian) {
             state.S = (transfer.temperature * state.S).eval();
@@ -221,7 +223,7 @@ Vector BasinForwardSolver1D::solve_at_wells(std::span<const BasinObservation> ob
                 apply_maturity_transfer(transfer.maturity, state.Z, easy_ro_.reaction_count());
         }
         if (stage.mesh.born_layer_id)
-            state.T.native().head(stage.mesh.rows.front()).setConstant(stage.surface0);
+            state.T.head(stage.mesh.rows.front()).setConstant(stage.surface0);
         const auto faces = face_values(initial, q);
         if (index + 1 == stages_.size())
             return sample(observations, stage.layout, z, section_.configs.back(), state, faces,

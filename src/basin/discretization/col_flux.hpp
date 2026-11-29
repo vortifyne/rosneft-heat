@@ -1,8 +1,8 @@
 #pragma once
 
 #include "basin/mesh/col_grid.hpp"
-#include "numerics/algebra/vector.hpp"
 
+#include <Eigen/Core>
 #include <array>
 #include <limits>
 #include <span>
@@ -20,7 +20,7 @@ void interpolate_horizontal_temperature(const ColGrid& grid, std::span<const dou
 [[nodiscard]] Eigen::MatrixXd horizontal_face_sensitivities(const ColGrid& grid,
                                                             std::span<const double> lambda,
                                                             const Eigen::MatrixXd& cell_S,
-                                                            const Vector& dq_deta);
+                                                            const Eigen::VectorXd& dq_deta);
 
 struct VerticalFactors {
     double half_height, upward, downward;

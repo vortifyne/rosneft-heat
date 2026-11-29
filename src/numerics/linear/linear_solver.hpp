@@ -1,7 +1,6 @@
 #pragma once
 
-#include "numerics/algebra/sparse_matrix.hpp"
-#include "numerics/algebra/vector.hpp"
+#include "numerics/algebra/matrix.hpp"
 #include "numerics/timing.hpp"
 
 struct LinearSolveRequest {
@@ -65,7 +64,9 @@ public:
         return type_;
     }
 
-    virtual MatrixStorageFormat required_storage_order() const noexcept = 0;
+    virtual Matrix make_matrix() const {
+        return CsrMatrix{};
+    }
 
     // Affects iterative preconditioners; direct solvers ignore this setting.
     virtual void set_preconditioner_reuse(bool) noexcept {}
@@ -73,7 +74,7 @@ public:
     // Discard cached numerical data without replacing the solver or its settings.
     virtual void reset() noexcept {}
 
-    virtual LinearSolveResult solve(const SparseMatrix& A, const Vector& b, Vector& x,
+    virtual LinearSolveResult solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                     const LinearSolveRequest& request) = 0;
 
 protected:

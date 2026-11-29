@@ -16,7 +16,7 @@ struct PetscKrylovLinearSolver::Impl {
     PetscHandle<Vec, VecDestroy> rhs;
     PetscHandle<Vec, VecDestroy> solution;
     PetscHandle<KSP, KSPDestroy> ksp;
-    Vector candidate;
+    Eigen::VectorXd candidate;
     PetscInt size = 0;
     bool pc_ready = false;
 };
@@ -45,13 +45,14 @@ void PetscKrylovLinearSolver::reset() noexcept {
     }
 }
 
-LinearSolveResult PetscKrylovLinearSolver::solve(const SparseMatrix& A, const Vector& b, Vector& x,
+LinearSolveResult PetscKrylovLinearSolver::solve(const Matrix& A, const Eigen::VectorXd& b,
+                                                 Eigen::VectorXd& x,
                                                  const LinearSolveRequest& request) {
     const auto transfer_start = Clock::now();
     LinearTimings timings;
-    if (request.new_pattern &&
-        (A.storage_order() != SparseStorageOrder::csr || !A.is_compressed() || A.rows() <= 0 ||
-         A.rows() != A.cols() || A.rows() != b.size()))
+    const auto* csr = std::get_if<CsrMatrix>(&A);
+    if (!csr || (request.new_pattern && (!csr->isCompressed() || csr->rows() <= 0 ||
+                                         csr->rows() != csr->cols() || csr->rows() != b.size())))
         return {.status = LinearSolveStatus::invalid_input,
                 .iterations = 0,
                 .r_norm = std::numeric_limits<double>::infinity()};
@@ -95,9 +96,9 @@ LinearSolveResult PetscKrylovLinearSolver::solve(const SparseMatrix& A, const Ve
     }
     auto& work = *impl_;
     const auto ksp = work.ksp.get();
-    const auto& matrix = A.native_csr();
+    const auto& matrix = *csr;
     if (request.new_pattern) {
-        const auto size = static_cast<PetscInt>(A.rows());
+        const auto size = static_cast<PetscInt>(matrix.rows());
         if (work.size != size) {
             check(KSPReset(ksp));
             work.rhs.reset();
@@ -135,8 +136,8 @@ LinearSolveResult PetscKrylovLinearSolver::solve(const SparseMatrix& A, const Ve
 
     work.candidate.resize(work.size);
     // PETSc borrows these arrays only until VecResetArray below.
-    check(VecPlaceArray(work.rhs.get(), b.native().data()));
-    check(VecPlaceArray(work.solution.get(), work.candidate.native().data()));
+    check(VecPlaceArray(work.rhs.get(), b.data()));
+    check(VecPlaceArray(work.solution.get(), work.candidate.data()));
     check(VecSet(work.solution.get(), 0.0));
     start = Clock::now();
     const auto error = KSPSolve(ksp, work.rhs.get(), work.solution.get());
@@ -156,10 +157,10 @@ LinearSolveResult PetscKrylovLinearSolver::solve(const SparseMatrix& A, const Ve
         status = reason == KSP_DIVERGED_ITS         ? LinearSolveStatus::maxiter
                  : reason == KSP_DIVERGED_PC_FAILED ? LinearSolveStatus::factorization_failed
                                                     : LinearSolveStatus::solve_failed;
-    } else if (!work.candidate.all_finite() || !std::isfinite(norm)) {
+    } else if (!work.candidate.allFinite() || !std::isfinite(norm)) {
         status = LinearSolveStatus::nonfinite_solution;
     } else {
-        x.native().swap(work.candidate.native());
+        x.swap(work.candidate);
     }
     return {.status = status,
             .iterations = static_cast<int>(iterations),

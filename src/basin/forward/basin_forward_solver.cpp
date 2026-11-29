@@ -43,8 +43,8 @@ std::vector<double> lithotype_breakpoints(const BasinConfig& cfg0,
     return result;
 }
 
-std::span<const double> values(const Vector& v) {
-    return {v.native().data(), static_cast<std::size_t>(v.size())};
+std::span<const double> values(const Eigen::VectorXd& v) {
+    return {v.data(), static_cast<std::size_t>(v.size())};
 }
 
 std::vector<double> deposition_times(const ColGrid& grid, std::span<const BasinConfig> configs) {
@@ -83,8 +83,8 @@ BasinHeatParameterSpace epoch_flux_space(std::span<const BasinConfig> configs) {
     std::vector<double> ages;
     for (const auto& cfg : configs)
         ages.push_back(cfg.age_ma);
-    Vector flux(static_cast<Vector::Index>(configs.size()));
-    flux.set_constant(0.075);
+    Eigen::VectorXd flux(configs.size());
+    flux.setConstant(0.075);
     return BasinHeatParameterSpace(std::move(ages), std::move(flux));
 }
 
@@ -127,7 +127,7 @@ void for_each_layer_cell(const ColGrid& grid, const auto& visit) {
     }
 }
 
-void observe_state(const ColGrid& grid, const Vector& T, std::span<const double> I,
+void observe_state(const ColGrid& grid, const Eigen::VectorXd& T, std::span<const double> I,
                    const EasyRoModel& easy_ro, BasinSnapshot::Kind kind, std::size_t epoch,
                    int step, double age_ma, const BasinObserver& observer, BasinTimings& timings) {
     if (!observer)
@@ -168,9 +168,10 @@ TimeIntegrationResult advance_bdf1(TimeIntegrator& integrator, const ColHeatSyst
     return step;
 }
 
-Eigen::MatrixXd advance_cell_sensitivities(const ColHeatSystem& system, const Vector& T, double dt,
-                                           const Eigen::MatrixXd& previous, const Vector& dq) {
-    SparseMatrix matrix(T.size(), T.size(), SparseStorageOrder::csc);
+Eigen::MatrixXd advance_cell_sensitivities(const ColHeatSystem& system, const Eigen::VectorXd& T,
+                                           double dt, const Eigen::MatrixXd& previous,
+                                           const Eigen::VectorXd& dq) {
+    CscMatrix matrix;
     auto rhs = system.assemble_ddm_step(T, dt, previous, dq, matrix);
     return UmfpackLinearSolver::solve_columns(matrix, std::move(rhs));
 }
@@ -259,8 +260,8 @@ BasinForwardSolver::EpochData::materials(const BasinInput& input) const {
 }
 
 void BasinForwardSolver::advance_temperature_step(std::size_t index, double age_begin_ma,
-                                                  double age_end_ma, const Vector& eta, Vector& T,
-                                                  Eigen::MatrixXd* jacobian,
+                                                  double age_end_ma, const Eigen::VectorXd& eta,
+                                                  Eigen::VectorXd& T, Eigen::MatrixXd* jacobian,
                                                   Eigen::MatrixXd* face_jacobian) const {
     if (face_jacobian && (!jacobian || jacobian == face_jacobian))
         throw std::invalid_argument("Face sensitivities require a separate cell Jacobian");
@@ -273,7 +274,7 @@ void BasinForwardSolver::advance_temperature_step(std::size_t index, double age_
     const auto knot = std::upper_bound(knots.begin(), knots.end(), age_begin_ma, std::greater<>{});
     if (knot != knots.end() && *knot > age_end_ma)
         throw std::invalid_argument("End the temperature step at the next basal flux knot");
-    if (T.size() != static_cast<Vector::Index>(epoch.initial_grid.cells.size()) || !T.all_finite())
+    if (T.size() != static_cast<Eigen::Index>(epoch.initial_grid.cells.size()) || !T.allFinite())
         throw std::invalid_argument("Expected one finite initial temperature per epoch cell");
     if (jacobian &&
         (jacobian->rows() != T.size() || jacobian->cols() != eta.size() || !jacobian->allFinite()))
@@ -287,7 +288,7 @@ void BasinForwardSolver::advance_temperature_step(std::size_t index, double age_
     const auto lithotypes = epoch.materials(input_);
     auto boundaries = bc(first, last, theta, nullptr, age_end_ma);
     const double mid_age = std::midpoint(age_begin_ma, age_end_ma);
-    Vector dq_deta;
+    Eigen::VectorXd dq_deta;
     double q;
     if (jacobian) {
         q = parameter_space_.at(mid_age, eta, dq_deta);
@@ -304,7 +305,7 @@ void BasinForwardSolver::advance_temperature_step(std::size_t index, double age_
     integrator.set_initial_solution(0.0, T);
     const double dt = (age_begin_ma - age_end_ma) * kSecondsPerMa;
     (void)advance_bdf1(integrator, system, dt, dt, age_end_ma, settings_);
-    const Vector& accepted_T = integrator.current_snapshot().u;
+    const Eigen::VectorXd& accepted_T = integrator.current_snapshot().u;
     if (jacobian) {
         auto cell_S = advance_cell_sensitivities(system, accepted_T, dt, *jacobian, dq_deta);
         if (face_jacobian) {
@@ -316,15 +317,16 @@ void BasinForwardSolver::advance_temperature_step(std::size_t index, double age_
     T = accepted_T;
 }
 
-Vector BasinForwardSolver::solve_initial_temperature(Eigen::MatrixXd* jacobian,
-                                                     Eigen::MatrixXd* face_jacobian) const {
+Eigen::VectorXd
+BasinForwardSolver::solve_initial_temperature(Eigen::MatrixXd* jacobian,
+                                              Eigen::MatrixXd* face_jacobian) const {
     if (face_jacobian && (!jacobian || jacobian == face_jacobian))
         throw std::invalid_argument("Face sensitivities require a separate cell Jacobian");
     if (jacobian && !use_parameterized_flux_)
         throw std::logic_error(
             "Set basal flux parameters before requesting the stationary Jacobian");
     const auto& cfg = input_.configs().front();
-    Vector T(static_cast<Vector::Index>(initial_grid_.cells.size()));
+    Eigen::VectorXd T(initial_grid_.cells.size());
     std::vector<double> phi(initial_grid_.cells.size());
     std::vector<const LithotypeProperties*> lithotypes(phi.size());
     for_each_layer_cell(initial_grid_, [&](const ColCell& cell, double depth) {
@@ -332,7 +334,7 @@ Vector BasinForwardSolver::solve_initial_temperature(Eigen::MatrixXd* jacobian,
         const double x = cell.center().x;
         phi[cell.index] = layer.phi_at(x, depth);
         lithotypes[cell.index] = &input_.lithotype(layer.lithotype_at(x));
-        T[static_cast<Vector::Index>(cell.index)] = cfg.T_surf.at(x);
+        T[cell.index] = cfg.T_surf.at(x);
     });
     const auto boundaries =
         bc(cfg, cfg, 0.0, use_parameterized_flux_ ? &parameter_space_ : nullptr, cfg.age_ma);
@@ -343,13 +345,13 @@ Vector BasinForwardSolver::solve_initial_temperature(Eigen::MatrixXd* jacobian,
     if (!result.converged())
         throw std::runtime_error("Initial stationary heat solve failed");
     if (jacobian) {
-        Vector dq_deta;
-        const Vector eta = parameter_space_.to_normalized(parameter_space_.values());
+        Eigen::VectorXd dq_deta;
+        const Eigen::VectorXd eta = parameter_space_.to_normalized(parameter_space_.values());
         (void)parameter_space_.at(cfg.age_ma, eta, dq_deta);
-        SparseMatrix matrix(T.size(), T.size(), SparseStorageOrder::csc);
-        const Vector basal = system.assemble_ddm_matrix(T, 0.0, matrix);
-        const auto dT_dq = UmfpackLinearSolver::solve_columns(matrix, basal.native());
-        Eigen::MatrixXd cell_S = dT_dq * dq_deta.native().transpose();
+        CscMatrix matrix;
+        const Eigen::VectorXd basal = system.assemble_ddm_matrix(T, 0.0, matrix);
+        const auto dT_dq = UmfpackLinearSolver::solve_columns(matrix, basal);
+        Eigen::MatrixXd cell_S = dT_dq * dq_deta.transpose();
         if (face_jacobian)
             *face_jacobian = system.horizontal_face_sensitivities(T, cell_S, dq_deta);
         *jacobian = std::move(cell_S);
@@ -365,7 +367,7 @@ void BasinForwardSolver::set_parameters(BasinHeatParameterSpace space) {
     use_parameterized_flux_ = true;
 }
 
-void BasinForwardSolver::set_parameters(Vector parameters) {
+void BasinForwardSolver::set_parameters(Eigen::VectorXd parameters) {
     parameter_space_.set_values(std::move(parameters));
     use_parameterized_flux_ = true;
 }
@@ -403,21 +405,22 @@ void BasinForwardSolver::final_temperature_nodes(std::span<const double> T,
         bc(cfg, cfg, 0.0, use_parameterized_flux_ ? &parameter_space_ : nullptr, cfg.age_ma);
     interpolate_horizontal_temperature(final_grid_, T, lambda, boundaries, node_T);
     if (ddm) {
-        Vector dq;
+        Eigen::VectorXd dq;
         (void)parameter_space_.at(cfg.age_ma, ddm->eta, dq);
         ddm->face_S = horizontal_face_sensitivities(final_grid_, lambda, ddm->S, dq);
     }
 }
 
-Vector BasinForwardSolver::solve_at_wells(std::span<const BasinWellSample> samples,
-                                          Eigen::MatrixXd* jacobian, const Vector* eta) const {
+Eigen::VectorXd BasinForwardSolver::solve_at_wells(std::span<const BasinWellSample> samples,
+                                                   Eigen::MatrixXd* jacobian,
+                                                   const Eigen::VectorXd* eta) const {
     DdmFields fields;
     if (jacobian) {
         fields.eta = eta ? *eta : parameter_space_.to_normalized(parameter_space_.values());
         jacobian->setZero(samples.size(), fields.eta.size());
     }
     auto* ddm = jacobian ? &fields : nullptr;
-    Vector calculated(static_cast<Vector::Index>(samples.size()));
+    Eigen::VectorXd calculated(samples.size());
     (void)solve(
         [&](const BasinSnapshot& snapshot) {
             if (snapshot.epoch + 1 != configs().size())
@@ -453,7 +456,7 @@ Vector BasinForwardSolver::solve_at_wells(std::span<const BasinWellSample> sampl
                     }
                     value += sample.weights[j] * field;
                 }
-                calculated[static_cast<Vector::Index>(i)] = value;
+                calculated[i] = value;
             }
         },
         false, ddm);
@@ -473,7 +476,7 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
     const auto configs = input.configs();
     const auto& easy_ro = easy_ro_;
     const auto initial_start = Clock::now();
-    Vector T = solve_initial_temperature(ddm ? &ddm->S : nullptr);
+    Eigen::VectorXd T = solve_initial_temperature(ddm ? &ddm->S : nullptr);
     result.timings.initial_s = elapsed_seconds(initial_start);
     if (settings.intermediate_snapshots || configuration_output) {
         const auto initial_I = easy_ro.initial_state(initial_grid_.maturity_node_count);
@@ -485,13 +488,13 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
     const int born = epochs_.front().mesh.born_layer_id.value_or(-1);
     if (born != -1 || !same_transfer_grid(initial_grid_, grid)) {
         const auto P_T = temperature_transfer(initial_grid_, grid, born);
-        T = Vector(P_T * T.native());
+        T = (P_T * T).eval();
         if (ddm)
             ddm->S = (P_T * ddm->S).eval();
     }
     for (const auto& cell : grid.cells) {
         if (cell.layer_id == born)
-            T[static_cast<Vector::Index>(cell.index)] = configs.front().T_surf.at(cell.center().x);
+            T[cell.index] = configs.front().T_surf.at(cell.center().x);
     }
     auto I = easy_ro.initial_state(epochs_.front().deposition_times.size());
     if (ddm)
@@ -516,7 +519,7 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
         std::vector<double> face_T(grid.cells.size() + grid.columns.size());
         std::vector<double> node_T0(epoch.deposition_times.size()), node_T1(node_T0.size());
         Eigen::MatrixXd node_S0, node_S1;
-        Vector dq;
+        Eigen::VectorXd dq;
         const auto copy_face_temperatures = [&](std::span<double> material_T) {
             for (const auto& cell : grid.cells) {
                 const auto face = cell.index + cell.column;
@@ -577,7 +580,7 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
                 advance_bdf1(integrator, system, t_next, dt, end_age, settings);
             step_stats.timings.nonlinear = step.timings;
             step_stats.timings.properties = system.property_timings();
-            const Vector& T1 = integrator.current_snapshot().u;
+            const Eigen::VectorXd& T1 = integrator.current_snapshot().u;
             const auto easy_ro_start = Clock::now();
             system.interpolate_horizontal_temperature(T1, end_bc, face_T);
             copy_face_temperatures(node_T1);
@@ -627,7 +630,7 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
         const auto transfer_start = Clock::now();
         const auto P_T = temperature_transfer(grid, next_grid, last ? -1 : born);
         const auto P_I = maturity_transfer(grid, next_grid, born);
-        T = Vector(P_T * integrator.current_snapshot().u.native());
+        T = P_T * integrator.current_snapshot().u;
         I = apply_maturity_transfer(P_I, I, easy_ro.reaction_count());
         if (ddm) {
             ddm->S = (P_T * ddm->S).eval();
@@ -636,7 +639,7 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
         if (!last && born != -1) {
             for (const auto& cell : next_grid.cells) {
                 if (cell.layer_id == born)
-                    T[static_cast<Vector::Index>(cell.index)] = cfg1.T_surf.at(cell.center().x);
+                    T[cell.index] = cfg1.T_surf.at(cell.center().x);
             }
         }
         grid = std::move(next_grid);

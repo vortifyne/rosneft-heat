@@ -11,8 +11,8 @@ public:
     [[nodiscard]] const BasinHeatParameterSpace& parameter_space() const noexcept;
     [[nodiscard]] const BasinHeatObservationData& observations() const noexcept;
     [[nodiscard]] BasinForwardSolver& forward_solver() noexcept;
-    [[nodiscard]] Vector residuals_in_error_units(Vector weighted) const;
-    [[nodiscard]] LeastSquaresEvaluation evaluate(const Vector& eta, double tolerance,
+    [[nodiscard]] Eigen::VectorXd residuals_in_error_units(Eigen::VectorXd weighted) const;
+    [[nodiscard]] LeastSquaresEvaluation evaluate(const Eigen::VectorXd& eta, double tolerance,
                                                   Eigen::MatrixXd* jacobian = nullptr,
                                                   double regularization = 0.0);
 

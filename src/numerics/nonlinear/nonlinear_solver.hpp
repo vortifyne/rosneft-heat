@@ -59,7 +59,7 @@ public:
         return linear_solver_->type();
     }
 
-    NonlinearSolveResult solve(const NonlinearSystem& system, Vector& x,
+    NonlinearSolveResult solve(const NonlinearSystem& system, Eigen::VectorXd& x,
                                const NonlinearSolveRequest& request,
                                const LinearSolveRequest& linear_request);
 

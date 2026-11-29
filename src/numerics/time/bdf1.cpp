@@ -17,25 +17,32 @@ public:
         return system_.get().has_fixed_matrix_pattern();
     }
 
-    void assemble_residual(const Vector& u, Vector& r) const override {
-        const Vector du_dt = (u - previous_.get().u) * alpha_;
+    void assemble_residual(const Eigen::VectorXd& u, Eigen::VectorXd& r) const override {
+        const Eigen::VectorXd du_dt = derivative(u);
 
         system_.get().assemble_residual(t_, u, du_dt, r);
     }
 
 private:
-    void assemble_picard_matrix(const Vector& u, SparseMatrix& A) const override {
+    void assemble_picard_matrix(const Eigen::VectorXd& u, Matrix& A) const override {
         assemble_bdf1_matrix(NonlinearMethod::picard, u, A);
     }
 
-    void assemble_newton_matrix(const Vector& u, SparseMatrix& A) const override {
+    void assemble_newton_matrix(const Eigen::VectorXd& u, Matrix& A) const override {
         assemble_bdf1_matrix(NonlinearMethod::newton, u, A);
     }
 
-    void assemble_bdf1_matrix(NonlinearMethod method, const Vector& u, SparseMatrix& A) const {
-        const Vector du_dt = (u - previous_.get().u) * alpha_;
+    void assemble_bdf1_matrix(NonlinearMethod method, const Eigen::VectorXd& u, Matrix& A) const {
+        const Eigen::VectorXd du_dt = derivative(u);
 
         system_.get().assemble_matrix(method, t_, u, du_dt, alpha_, A);
+    }
+
+    Eigen::VectorXd derivative(const Eigen::VectorXd& u) const {
+        const auto& previous = previous_.get().u;
+        if (u.size() != previous.size())
+            throw std::invalid_argument("BDF1 solution size does not match the previous step");
+        return (u - previous) * alpha_;
     }
 
     std::reference_wrapper<const SemiDiscreteSystem> system_;

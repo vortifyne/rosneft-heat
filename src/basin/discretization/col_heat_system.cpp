@@ -34,30 +34,29 @@ ColHeatSystem::ColHeatSystem(const ColGrid& grid, std::span<const double> phi,
     prepare_faces();
 }
 
-void ColHeatSystem::assemble_newton_matrix(const Vector&, SparseMatrix&) const {
+void ColHeatSystem::assemble_newton_matrix(const Eigen::VectorXd&, Matrix&) const {
     throw std::invalid_argument("Column-grid heat system currently supports Picard only");
 }
 
-void ColHeatSystem::interpolate_horizontal_temperature(const Vector& T,
+void ColHeatSystem::interpolate_horizontal_temperature(const Eigen::VectorXd& T,
                                                        const HeatBoundaryData& boundaries,
                                                        std::span<double> node_T) const {
     double seconds = 0.0;
     update_coefficients(T, seconds);
-    ::interpolate_horizontal_temperature(*grid_,
-                                         {T.native().data(), static_cast<std::size_t>(T.size())},
+    ::interpolate_horizontal_temperature(*grid_, {T.data(), static_cast<std::size_t>(T.size())},
                                          lambda_, boundaries, node_T);
 }
 
-Eigen::MatrixXd ColHeatSystem::horizontal_face_sensitivities(const Vector& T,
+Eigen::MatrixXd ColHeatSystem::horizontal_face_sensitivities(const Eigen::VectorXd& T,
                                                              const Eigen::MatrixXd& cell_S,
-                                                             const Vector& dq_deta) const {
+                                                             const Eigen::VectorXd& dq_deta) const {
     double seconds = 0.0;
     update_coefficients(T, seconds);
     return ::horizontal_face_sensitivities(*grid_, lambda_, cell_S, dq_deta);
 }
 
-Vector::Index ColHeatSystem::size() const noexcept {
-    return static_cast<Vector::Index>(grid_->cells.size());
+Eigen::Index ColHeatSystem::size() const noexcept {
+    return static_cast<Eigen::Index>(grid_->cells.size());
 }
 
 void ColHeatSystem::prepare_faces() {
@@ -77,16 +76,16 @@ void ColHeatSystem::prepare_faces() {
         surface_.emplace_back(grid_->cells[p]);
 }
 
-void ColHeatSystem::update_coefficients(const Vector& T, double& property_s) const {
+void ColHeatSystem::update_coefficients(const Eigen::VectorXd& T, double& property_s) const {
     if (T.size() != size())
         throw std::invalid_argument("Nonmatching-column solution size does not match the grid");
-    if (coefficients_ready_ && (lithotypes_.empty() || cached_T_.native() == T.native()))
+    if (coefficients_ready_ && (lithotypes_.empty() || cached_T_ == T))
         return;
     coefficients_ready_ = false;
     if (!lithotypes_.empty()) {
         const auto start = Clock::now();
-        update_thermal_fields({T.native().data(), static_cast<std::size_t>(T.size())}, phi_,
-                              lithotypes_, fluid_, lambda_, rho_c_, A_);
+        update_thermal_fields({T.data(), static_cast<std::size_t>(T.size())}, phi_, lithotypes_,
+                              fluid_, lambda_, rho_c_, A_);
         property_s += elapsed_seconds(start);
         cached_T_ = T;
     }
@@ -98,9 +97,9 @@ void ColHeatSystem::update_coefficients(const Vector& T, double& property_s) con
     coefficients_ready_ = true;
 }
 
-void ColHeatSystem::assemble_residual(const Vector& T, Vector& r) const {
+void ColHeatSystem::assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& r) const {
     update_coefficients(T, property_timings_.residual_s);
-    const std::span<const double> values{T.native().data(), static_cast<std::size_t>(T.size())};
+    const std::span<const double> values{T.data(), static_cast<std::size_t>(T.size())};
     r.resize(size());
     for (const auto& cell : grid_->cells)
         r[cell.index] = -A_[cell.index] * areas_[cell.index];
@@ -117,8 +116,8 @@ void ColHeatSystem::assemble_residual(const Vector& T, Vector& r) const {
     }
 }
 
-void ColHeatSystem::assemble_residual(double, const Vector& T, const Vector& dT_dt,
-                                      Vector& r) const {
+void ColHeatSystem::assemble_residual(double, const Eigen::VectorXd& T,
+                                      const Eigen::VectorXd& dT_dt, Eigen::VectorXd& r) const {
     if (dT_dt.size() != size()) {
         throw std::invalid_argument("Column-grid temperature derivative size does not match");
     }
@@ -126,12 +125,12 @@ void ColHeatSystem::assemble_residual(double, const Vector& T, const Vector& dT_
     add_accumulation_residual(dT_dt, r);
 }
 
-void ColHeatSystem::assemble_matrix(const Vector& T, SparseMatrix& M) const {
+void ColHeatSystem::assemble_matrix(const Eigen::VectorXd& T, Matrix& M) const {
     assemble_matrix(T, 0.0, M);
 }
 
-void ColHeatSystem::assemble_matrix(NonlinearMethod method, double, const Vector& T,
-                                    const Vector& dT_dt, double alpha, SparseMatrix& M) const {
+void ColHeatSystem::assemble_matrix(NonlinearMethod method, double, const Eigen::VectorXd& T,
+                                    const Eigen::VectorXd& dT_dt, double alpha, Matrix& M) const {
     if (method != NonlinearMethod::picard) {
         throw std::invalid_argument("Column-grid heat system currently supports Picard only");
     }
@@ -141,7 +140,18 @@ void ColHeatSystem::assemble_matrix(NonlinearMethod method, double, const Vector
     assemble_matrix(T, alpha, M);
 }
 
-void ColHeatSystem::assemble_matrix(const Vector& T, double alpha, SparseMatrix& M) const {
+void ColHeatSystem::assemble_matrix(const Eigen::VectorXd& T, double alpha, Matrix& M) const {
+    if (auto* csr = std::get_if<CsrMatrix>(&M))
+        assemble_sparse_matrix(T, alpha, *csr);
+    else if (auto* csc = std::get_if<CscMatrix>(&M))
+        assemble_sparse_matrix(T, alpha, *csc);
+    else
+        throw std::invalid_argument("Column-grid heat system requires a sparse matrix");
+}
+
+template <class Sparse>
+void ColHeatSystem::assemble_sparse_matrix(const Eigen::VectorXd& T, double alpha,
+                                           Sparse& M) const {
     update_coefficients(T, property_timings_.matrix_s);
     const auto entries = [&](auto add) {
         for (const auto& f : interior_) {
@@ -163,79 +173,62 @@ void ColHeatSystem::assemble_matrix(const Vector& T, double alpha, SparseMatrix&
                 add(cell.index, cell.index, alpha * areas_[cell.index] * rho_c_[cell.index]);
     };
 
-    const auto order = M.storage_order();
-    if (slots_.empty() || pattern_.storage_order() != order) {
-        std::vector<MatrixTriplet> triplets;
+    using StorageIndex = typename Sparse::StorageIndex;
+    auto* pattern = std::get_if<Sparse>(&pattern_);
+    if (slots_.empty() || !pattern) {
+        std::vector<Eigen::Triplet<double>> triplets;
         triplets.reserve(8 * interior_.size() + 2 * surface_.size() + areas_.size());
         entries([&](std::size_t row, std::size_t col, double value) {
-            triplets.emplace_back(row, col, value);
+            triplets.emplace_back(static_cast<StorageIndex>(row), static_cast<StorageIndex>(col),
+                                  value);
         });
-        if (order == SparseStorageOrder::tridiagonal) {
-            M.resize(size(), size());
-            M.set_from_triplets(triplets);
-            return;
-        }
         slots_.clear();
-        pattern_ = SparseMatrix(size(), size(), order);
-        pattern_.set_from_triplets(triplets);
-        decltype(slots_) positions;
-        positions.reserve(triplets.size());
-        const auto locate = [&](auto& matrix) {
-            for (const auto& e : triplets)
-                positions.push_back(static_cast<SparseMatrix::StorageIndex>(
-                    &matrix.coeffRef(e.row(), e.col()) - matrix.valuePtr()));
-        };
-        if (order == SparseStorageOrder::csr)
-            locate(pattern_.native_csr());
-        else
-            locate(pattern_.native_csc());
-        slots_ = std::move(positions);
+        pattern = &pattern_.emplace<Sparse>(size(), size());
+        pattern->setFromTriplets(triplets.begin(), triplets.end());
+        slots_.reserve(triplets.size());
+        for (const auto& e : triplets)
+            slots_.push_back(static_cast<StorageIndex>(&pattern->coeffRef(e.row(), e.col()) -
+                                                       pattern->valuePtr()));
     }
     // Callers may pass a fresh matrix, or reuse one filled by another system.
-    const auto fill = [&](auto& matrix, const auto& pattern) {
-        if (matrix.rows() != size() || matrix.cols() != size() || !matrix.isCompressed() ||
-            matrix.nonZeros() != pattern.nonZeros() ||
-            !std::equal(pattern.outerIndexPtr(), pattern.outerIndexPtr() + size() + 1,
-                        matrix.outerIndexPtr()) ||
-            !std::equal(pattern.innerIndexPtr(), pattern.innerIndexPtr() + pattern.nonZeros(),
-                        matrix.innerIndexPtr()))
-            matrix = pattern;
-        auto* values = matrix.valuePtr();
-        std::fill_n(values, matrix.nonZeros(), 0.0);
-        std::size_t pos = 0;
-        entries([&](std::size_t, std::size_t, double value) { values[slots_[pos++]] += value; });
-    };
-    if (order == SparseStorageOrder::csr)
-        fill(M.native_csr(), pattern_.native_csr());
-    else
-        fill(M.native_csc(), pattern_.native_csc());
+    if (M.rows() != size() || M.cols() != size() || !M.isCompressed() ||
+        M.nonZeros() != pattern->nonZeros() ||
+        !std::equal(pattern->outerIndexPtr(), pattern->outerIndexPtr() + size() + 1,
+                    M.outerIndexPtr()) ||
+        !std::equal(pattern->innerIndexPtr(), pattern->innerIndexPtr() + pattern->nonZeros(),
+                    M.innerIndexPtr()))
+        M = *pattern;
+    auto* values = M.valuePtr();
+    std::fill_n(values, M.nonZeros(), 0.0);
+    std::size_t pos = 0;
+    entries([&](std::size_t, std::size_t, double value) { values[slots_[pos++]] += value; });
 }
 
-Eigen::MatrixXd ColHeatSystem::assemble_ddm_step(const Vector& T, double dt,
+Eigen::MatrixXd ColHeatSystem::assemble_ddm_step(const Eigen::VectorXd& T, double dt,
                                                  const Eigen::MatrixXd& previous,
-                                                 const Vector& dq_deta,
-                                                 SparseMatrix& matrix) const {
+                                                 const Eigen::VectorXd& dq_deta,
+                                                 CscMatrix& matrix) const {
     if (!(dt > 0.0) || !std::isfinite(dt) || previous.rows() != size() ||
-        previous.cols() != dq_deta.size() || dq_deta.empty() || rho_c_.empty())
+        previous.cols() != dq_deta.size() || dq_deta.size() == 0 || rho_c_.empty())
         throw std::invalid_argument("Invalid BDF1 sensitivity dimensions, capacity or timestep");
     const double alpha = 1.0 / dt;
-    const Vector basal = assemble_ddm_matrix(T, alpha, matrix);
+    const Eigen::VectorXd basal = assemble_ddm_matrix(T, alpha, matrix);
     Eigen::MatrixXd rhs(size(), previous.cols());
     for (const auto& cell : grid_->cells) {
         const auto i = cell.index;
-        rhs.row(i) = alpha * areas_[i] * rho_c_[i] * previous.row(i) +
-                     basal[i] * dq_deta.native().transpose();
+        rhs.row(i) =
+            alpha * areas_[i] * rho_c_[i] * previous.row(i) + basal[i] * dq_deta.transpose();
     }
     return rhs;
 }
 
-Vector ColHeatSystem::assemble_ddm_matrix(const Vector& T, double alpha,
-                                          SparseMatrix& matrix) const {
+Eigen::VectorXd ColHeatSystem::assemble_ddm_matrix(const Eigen::VectorXd& T, double alpha,
+                                                   CscMatrix& matrix) const {
     // Picard matrix freezes coefficients at T; use Newton matrix for exact derivatives.
-    assemble_matrix(T, alpha, matrix);
+    assemble_sparse_matrix(T, alpha, matrix);
 
-    Vector basal(size());
-    basal.set_zero();
+    Eigen::VectorXd basal(size());
+    basal.setZero();
     for (const auto cell : grid_->bottom_cells)
         basal[cell] += grid_->cells[cell].width();
 
@@ -249,12 +242,13 @@ Vector ColHeatSystem::assemble_ddm_matrix(const Vector& T, double alpha,
     return basal;
 }
 
-void ColHeatSystem::add_accumulation_residual(const Vector& dT_dt, Vector& r) const {
+void ColHeatSystem::add_accumulation_residual(const Eigen::VectorXd& dT_dt,
+                                              Eigen::VectorXd& r) const {
     if (rho_c_.empty()) {
         return;
     }
     for (const auto& cell : grid_->cells) {
-        const auto index = static_cast<Vector::Index>(cell.index);
-        r[index] += areas_[cell.index] * rho_c_[cell.index] * dT_dt[index];
+        const auto i = cell.index;
+        r[i] += areas_[i] * rho_c_[i] * dT_dt[i];
     }
 }

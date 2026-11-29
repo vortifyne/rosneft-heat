@@ -1,6 +1,6 @@
 #pragma once
 
-#include "numerics/algebra/sparse_matrix.hpp"
+#include "numerics/algebra/matrix.hpp"
 
 #include <petscmat.h>
 #include <stdexcept>
@@ -37,8 +37,8 @@ inline void check(PetscErrorCode error) {
         throw std::runtime_error("PETSc linear solver error " + std::to_string(error));
 }
 
-inline void create_matrix(const SparseMatrix::CsrNativeType& csr, Mat* matrix) {
-    static_assert(std::is_same_v<PetscInt, SparseMatrix::StorageIndex>,
+inline void create_matrix(const CsrMatrix& csr, Mat* matrix) {
+    static_assert(std::is_same_v<PetscInt, CsrMatrix::StorageIndex>,
                   "PETSc and Eigen must use the same CSR index type");
     static_assert(std::is_same_v<PetscScalar, double>, "PETSc must use real double precision");
     const auto size = static_cast<PetscInt>(csr.rows());

@@ -13,9 +13,10 @@ public:
         return section_;
     }
     // Projected observations in input order; optional raw d(T, Ro)/d(eta), before weighting.
-    [[nodiscard]] Vector solve_at_wells(std::span<const BasinObservation> observations,
-                                        const BasinHeatParameterSpace& space, const Vector& eta,
-                                        Eigen::MatrixXd* jacobian = nullptr) const;
+    [[nodiscard]] Eigen::VectorXd solve_at_wells(std::span<const BasinObservation> observations,
+                                                 const BasinHeatParameterSpace& space,
+                                                 const Eigen::VectorXd& eta,
+                                                 Eigen::MatrixXd* jacobian = nullptr) const;
 
 private:
     struct Stage {

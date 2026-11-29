@@ -1,9 +1,7 @@
 #pragma once
 
+#include "numerics/algebra/matrix.hpp"
 #include "numerics/nonlinear/nonlinear_method.hpp"
-
-class SparseMatrix;
-class Vector;
 
 class NonlinearSystem {
 public:
@@ -13,9 +11,9 @@ public:
         return false;
     }
 
-    virtual void assemble_residual(const Vector& x, Vector& r) const = 0;
+    virtual void assemble_residual(const Eigen::VectorXd& x, Eigen::VectorXd& r) const = 0;
 
-    void assemble_matrix(NonlinearMethod method, const Vector& x, SparseMatrix& A) const {
+    void assemble_matrix(NonlinearMethod method, const Eigen::VectorXd& x, Matrix& A) const {
         switch (method) {
         case NonlinearMethod::picard:
             assemble_picard_matrix(x, A);
@@ -28,7 +26,7 @@ public:
     }
 
 private:
-    virtual void assemble_picard_matrix(const Vector& x, SparseMatrix& A) const = 0;
+    virtual void assemble_picard_matrix(const Eigen::VectorXd& x, Matrix& A) const = 0;
 
-    virtual void assemble_newton_matrix(const Vector& x, SparseMatrix& A) const = 0;
+    virtual void assemble_newton_matrix(const Eigen::VectorXd& x, Matrix& A) const = 0;
 };

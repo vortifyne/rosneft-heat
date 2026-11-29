@@ -59,8 +59,8 @@ BasinHeatObservationData BasinHeatObservationData::read(const std::filesystem::p
     return BasinHeatObservationData(std::move(points));
 }
 
-Vector::Index BasinHeatObservationData::size() const noexcept {
-    return static_cast<Vector::Index>(points_.size());
+Eigen::Index BasinHeatObservationData::size() const noexcept {
+    return static_cast<Eigen::Index>(points_.size());
 }
 
 std::span<const BasinObservation> BasinHeatObservationData::points() const noexcept {
@@ -71,11 +71,11 @@ double BasinHeatObservationData::group_scale(BasinObservable kind) const noexcep
     return kind == BasinObservable::temperature ? temperature_scale_ : reflectance_scale_;
 }
 
-Vector BasinHeatObservationData::residuals_in_error_units(Vector weighted) const {
+Eigen::VectorXd BasinHeatObservationData::residuals_in_error_units(Eigen::VectorXd weighted) const {
     if (weighted.size() < size())
         throw std::invalid_argument("Missing observation residuals");
-    weighted.native().conservativeResize(size());
-    for (Vector::Index i = 0; i < weighted.size(); ++i) {
+    weighted.conservativeResize(size());
+    for (Eigen::Index i = 0; i < weighted.size(); ++i) {
         const auto& point = points()[static_cast<std::size_t>(i)];
         weighted[i] *= group_scale(point.kind);
     }
@@ -83,12 +83,12 @@ Vector BasinHeatObservationData::residuals_in_error_units(Vector weighted) const
 }
 
 LeastSquaresEvaluation
-BasinHeatObservationData::evaluate_predictions(Vector residuals, double tolerance,
+BasinHeatObservationData::evaluate_predictions(Eigen::VectorXd residuals, double tolerance,
                                                Eigen::MatrixXd* jacobian) const {
     if (residuals.size() != size() || (jacobian && jacobian->rows() != residuals.size()))
         throw std::runtime_error("Unexpected basin observation or Jacobian dimensions");
     bool within_errors = tolerance > 0.0;
-    for (Vector::Index i = 0; i < residuals.size(); ++i) {
+    for (Eigen::Index i = 0; i < residuals.size(); ++i) {
         const auto& point = points()[static_cast<std::size_t>(i)];
         const double residual = residuals[i] - point.value;
         within_errors = within_errors && std::abs(residual) <= tolerance * point.error;

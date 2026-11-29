@@ -6,7 +6,8 @@
 
 class GaussNewtonOptimizer {
 public:
-    LeastSquaresSolveResult solve(const BoundedLeastSquaresProblem& problem, const Vector& initial,
+    LeastSquaresSolveResult solve(const BoundedLeastSquaresProblem& problem,
+                                  const Eigen::VectorXd& initial,
                                   const LeastSquaresSolveRequest& request,
                                   const LeastSquaresObserver& observe = {});
 

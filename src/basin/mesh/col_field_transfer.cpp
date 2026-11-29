@@ -214,11 +214,11 @@ Eigen::MatrixXd apply_maturity_transfer(const ColTransferOperator& P, const Eige
     return result;
 }
 
-Vector interpolate_temperature(const ColGrid& old_grid, const ColGrid& new_grid,
-                               const Vector& old_T) {
+Eigen::VectorXd interpolate_temperature(const ColGrid& old_grid, const ColGrid& new_grid,
+                                        const Eigen::VectorXd& old_T) {
     if (static_cast<std::size_t>(old_T.size()) != old_grid.cells.size())
         throw std::invalid_argument("Temperature field does not match source grid");
-    return Vector(temperature_transfer(old_grid, new_grid) * old_T.native());
+    return temperature_transfer(old_grid, new_grid) * old_T;
 }
 
 std::vector<double> interpolate_reaction_integrals(const ColGrid& old_grid, const ColGrid& new_grid,
