@@ -141,11 +141,15 @@ Eigen::VectorXd BasinObjective::residuals_in_error_units(Eigen::VectorXd weighte
 
 LeastSquaresEvaluation BasinObjective::evaluate(const Eigen::VectorXd& eta, double tolerance,
                                                 Eigen::MatrixXd* jacobian, double regularization) {
+    const auto start = Clock::now();
+    auto& stats = evaluations_[jacobian != nullptr];
     forward_.set_parameters(parameter_space().to_physical(eta));
-    Eigen::VectorXd residuals = forward_.solve_at_wells(interpolation_, jacobian, &eta);
+    Eigen::VectorXd residuals = forward_.solve_at_wells(interpolation_, jacobian, &eta, &stats.forward);
     if (jacobian && jacobian->cols() != eta.size())
         throw std::runtime_error("Unexpected basin Jacobian column count");
     auto evaluation = observations_.evaluate_predictions(std::move(residuals), tolerance, jacobian);
     parameter_space().append_gradient_penalty(regularization, eta, evaluation.residuals, jacobian);
+    ++stats.count;
+    stats.total_s += elapsed_seconds(start);
     return evaluation;
 }

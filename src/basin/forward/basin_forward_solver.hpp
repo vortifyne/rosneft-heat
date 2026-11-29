@@ -6,6 +6,7 @@
 #include "basin/inverse/basin_heat_parameter_space.hpp"
 #include "basin/io/basin_input.hpp"
 #include "basin/mesh/col_epoch_grid.hpp"
+#include "basin/mesh/col_field_transfer.hpp"
 
 #include <Eigen/Core>
 #include <array>
@@ -51,7 +52,8 @@ public:
     // Optional Jacobian of the sampled T and Ro with respect to normalized flux parameters.
     [[nodiscard]] Eigen::VectorXd solve_at_wells(std::span<const BasinWellSample> samples,
                                                  Eigen::MatrixXd* jacobian = nullptr,
-                                                 const Eigen::VectorXd* eta = nullptr) const;
+                                                 const Eigen::VectorXd* eta = nullptr,
+                                                 BasinIntervalStats* totals = nullptr) const;
     [[nodiscard]] BasinForwardResult solve(const std::filesystem::path& output_directory,
                                            const BasinObserver& observe = {}) const;
 
@@ -62,6 +64,9 @@ private:
     };
     void final_temperature_nodes(std::span<const double> T, std::span<double> node_T,
                                  DdmFields* ddm) const;
+    [[nodiscard]] Eigen::VectorXd solve_initial_temperature(Eigen::MatrixXd* jacobian,
+                                                            Eigen::MatrixXd* face_jacobian,
+                                                            double* sensitivity_s) const;
     [[nodiscard]] BasinForwardResult solve(const BasinObserver& observe, bool configuration_output,
                                            DdmFields* ddm = nullptr) const;
 
@@ -72,6 +77,7 @@ private:
         std::vector<std::array<double, 2>> phi0;
         std::vector<std::array<double, 2>> phi1;
         std::vector<double> deposition_times;
+        ColTransferOperator transfer_T, transfer_I;
 
         void update_porosity(const ColGrid& grid, double theta, std::span<double> phi) const;
         std::vector<const LithotypeProperties*> materials(const BasinInput& input) const;
@@ -83,6 +89,7 @@ private:
     std::vector<EpochData> epochs_;
     ColGrid final_grid_;
     ColGrid initial_grid_;
+    ColTransferOperator initial_transfer_;
     BasinHeatParameterSpace parameter_space_;
     bool use_parameterized_flux_ = false;
 };

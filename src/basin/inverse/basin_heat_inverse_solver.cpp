@@ -10,6 +10,7 @@ BasinHeatInverseSolver::BasinHeatInverseSolver(BasinObjective objective)
 
 Eigen::VectorXd BasinHeatInverseSolver::solve(const BasinHeatInverseSolveRequest& request,
                                               const BasinInverseObserver& observe) {
+    objective_.reset_statistics();
     const auto& space = objective_.parameter_space();
     const BoundedLeastSquaresProblem problem{
         .lower_bounds = space.normalized_lower_bounds(),

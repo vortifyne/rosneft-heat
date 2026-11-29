@@ -47,7 +47,6 @@ TEST(BasinStatistics, ChildrenSumToParentsAndPercentagesUseProgramTime) {
                                     .assembly = {.residual_s = 20.0, .matrix_s = 10.0},
                                     .linear_s = 15.0,
                                     .linear = {.setup_s = 4.0, .solve_s = 8.0, .pc_updates = 1}},
-                      .properties = {.residual_s = 4.0, .matrix_s = 2.0},
                       .easy_ro_s = 5.0,
                       .output_s = 5.0};
     std::ostringstream output;
@@ -70,7 +69,7 @@ TEST(BasinStatistics, ChildrenSumToParentsAndPercentagesUseProgramTime) {
             EXPECT_DOUBLE_EQ(children, rows[i].seconds);
         }
     }
-    EXPECT_NE(output.str().find("Properties, total (included in assembly)"), std::string::npos);
+    EXPECT_EQ(output.str().find("Properties"), std::string::npos);
     EXPECT_NE(output.str().find("Average nonlinear iterations per timestep: 3.00"),
               std::string::npos);
     EXPECT_NE(output.str().find("linear iterations per nonlinear iteration: 4.00"),

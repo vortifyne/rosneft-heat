@@ -11,7 +11,8 @@ public:
     }
 
     // Factor A once and replace each right-hand side with its solution.
-    [[nodiscard]] static Eigen::MatrixXd solve_columns(const CscMatrix& A, Eigen::MatrixXd rhs);
+    [[nodiscard]] static Eigen::MatrixXd solve_columns(const CscMatrix& A, Eigen::MatrixXd rhs,
+                                                       LinearTimings* timings = nullptr);
 
     LinearSolveResult solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                             const LinearSolveRequest& request) override;

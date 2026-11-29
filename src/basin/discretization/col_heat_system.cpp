@@ -37,8 +37,7 @@ ColHeatSystem::ColHeatSystem(const ColGrid& grid, std::span<const double> phi,
 void ColHeatSystem::interpolate_horizontal_temperature(const Eigen::VectorXd& T,
                                                        const HeatBoundaryData& boundaries,
                                                        std::span<double> node_T) const {
-    double seconds = 0.0;
-    update_coefficients(T, seconds);
+    update_coefficients(T);
     ::interpolate_horizontal_temperature(*grid_, {T.data(), static_cast<std::size_t>(T.size())},
                                          lambda_, boundaries, node_T);
 }
@@ -46,8 +45,7 @@ void ColHeatSystem::interpolate_horizontal_temperature(const Eigen::VectorXd& T,
 Eigen::MatrixXd ColHeatSystem::horizontal_face_sensitivities(const Eigen::VectorXd& T,
                                                              const Eigen::MatrixXd& cell_S,
                                                              const Eigen::VectorXd& dq_deta) const {
-    double seconds = 0.0;
-    update_coefficients(T, seconds);
+    update_coefficients(T);
     return ::horizontal_face_sensitivities(*grid_, lambda_, cell_S, dq_deta);
 }
 
@@ -72,17 +70,15 @@ void ColHeatSystem::prepare_faces() {
         surface_.emplace_back(grid_->cells[p]);
 }
 
-void ColHeatSystem::update_coefficients(const Eigen::VectorXd& T, double& property_s) const {
+void ColHeatSystem::update_coefficients(const Eigen::VectorXd& T) const {
     if (T.size() != size())
         throw std::invalid_argument("Nonmatching-column solution size does not match the grid");
     if (coefficients_ready_ && (lithotypes_.empty() || cached_T_ == T))
         return;
     coefficients_ready_ = false;
     if (!lithotypes_.empty()) {
-        const auto start = Clock::now();
         update_thermal_fields({T.data(), static_cast<std::size_t>(T.size())}, phi_, lithotypes_,
                               fluid_, lambda_, rho_c_, A_);
-        property_s += elapsed_seconds(start);
         cached_T_ = T;
     }
     update_vertical_factors(*grid_, lambda_, vertical_);
@@ -94,7 +90,7 @@ void ColHeatSystem::update_coefficients(const Eigen::VectorXd& T, double& proper
 }
 
 void ColHeatSystem::assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& r) const {
-    update_coefficients(T, property_timings_.residual_s);
+    update_coefficients(T);
     const std::span<const double> values{T.data(), static_cast<std::size_t>(T.size())};
     r.resize(size());
     for (const auto& cell : grid_->cells)
@@ -139,7 +135,7 @@ void ColHeatSystem::assemble_matrix(const Eigen::VectorXd& T, double alpha, Matr
 template <class Sparse>
 void ColHeatSystem::assemble_sparse_matrix(const Eigen::VectorXd& T, double alpha,
                                            Sparse& M) const {
-    update_coefficients(T, property_timings_.matrix_s);
+    update_coefficients(T);
     const auto entries = [&](auto add) {
         for (const auto& f : interior_) {
             for (int j = 0; j < 4; ++j) {

@@ -30,7 +30,9 @@ bool matrix_values_are_finite(const CscMatrix& matrix) {
     return true;
 }
 
-template <typename Dense> LinearSolveResult solve_columns_in_place(const CscMatrix& A, Dense& rhs) {
+template <typename Dense>
+LinearSolveResult solve_columns_in_place(const CscMatrix& A, Dense& rhs,
+                                         LinearTimings* timings = nullptr) {
     if (!A.isCompressed() || A.rows() == 0 || A.rows() != A.cols() || A.rows() != rhs.rows() ||
         rhs.cols() == 0 || !rhs.allFinite()) {
         return failure(LinearSolveStatus::invalid_input);
@@ -41,12 +43,16 @@ template <typename Dense> LinearSolveResult solve_columns_in_place(const CscMatr
     }
 
     Eigen::UmfPackLU<CscMatrix> solver;
+    auto start = timings ? Clock::now() : Clock::time_point{};
     solver.compute(A);
+    if (timings)
+        timings->setup_s += elapsed_seconds(start);
 
     if (solver.info() != Eigen::Success) {
         return failure(LinearSolveStatus::factorization_failed);
     }
 
+    start = timings ? Clock::now() : Clock::time_point{};
     double residual_norm = 0.0;
     Eigen::VectorXd solution(A.rows());
     for (Eigen::Index j = 0; j < rhs.cols(); ++j) {
@@ -59,6 +65,8 @@ template <typename Dense> LinearSolveResult solve_columns_in_place(const CscMatr
         residual_norm = std::max(residual_norm, norm);
         rhs.col(j) = solution;
     }
+    if (timings)
+        timings->solve_s += elapsed_seconds(start);
     return {
         .status = LinearSolveStatus::converged,
         .iterations = kDirectSolveIterations,
@@ -79,8 +87,9 @@ LinearSolveResult UmfpackLinearSolver::solve(const Matrix& A, const Eigen::Vecto
     return result;
 }
 
-Eigen::MatrixXd UmfpackLinearSolver::solve_columns(const CscMatrix& A, Eigen::MatrixXd rhs) {
-    const auto result = solve_columns_in_place(A, rhs);
+Eigen::MatrixXd UmfpackLinearSolver::solve_columns(const CscMatrix& A, Eigen::MatrixXd rhs,
+                                                  LinearTimings* timings) {
+    const auto result = solve_columns_in_place(A, rhs, timings);
     if (result.status != LinearSolveStatus::converged)
         throw std::runtime_error("UMFPACK multiple-RHS solve failed, status " +
                                  std::to_string(static_cast<int>(result.status)));

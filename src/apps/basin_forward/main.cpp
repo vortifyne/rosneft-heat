@@ -67,6 +67,7 @@ int main(int argc, char* argv[]) {
     try {
         double initialization_s = 0.0;
         double input_s = 0.0;
+        double setup_s = 0.0;
         BasinForwardResult result;
         const std::filesystem::path output_directory(argv[2]);
         {
@@ -90,7 +91,9 @@ int main(int argc, char* argv[]) {
             input_s = elapsed_seconds(input_start);
             const auto configs = input.configs();
             std::cout << "Prepared input read; building epoch grids...\n" << std::flush;
+            const auto setup_start = Clock::now();
             BasinForwardSolver solver(std::move(input), settings);
+            setup_s = elapsed_seconds(setup_start);
             std::cout << "Epoch grids ready; solving forward problem...\n" << std::flush;
             if (!parameters_path.empty())
                 solver.set_parameters(read_basin_parameters(parameters_path));
@@ -114,9 +117,9 @@ int main(int argc, char* argv[]) {
                       << " linear_iterations=" << result.linear_iterations << '\n';
         }
         const double program_s = elapsed_seconds(program_start);
-        write_basin_statistics(std::cout, result, program_s, initialization_s, input_s);
+        write_basin_statistics(std::cout, result, program_s, initialization_s, input_s, setup_s);
         std::ofstream statistics(output_directory / "timings.txt");
-        write_basin_statistics(statistics, result, program_s, initialization_s, input_s);
+        write_basin_statistics(statistics, result, program_s, initialization_s, input_s, setup_s);
         statistics.close();
         if (!statistics)
             throw std::runtime_error("Cannot write program timing report");

@@ -1,6 +1,7 @@
 #include "basin/inverse/basin_heat_inverse_solver.hpp"
 #include "basin/io/basin_forward_options.hpp"
 #include "basin/io/basin_parameters.hpp"
+#include "basin/io/basin_statistics.hpp"
 #include "basin_1d/inverse/fit_initial_flux_1d.hpp"
 #include "numerics/timing.hpp"
 
@@ -36,6 +37,7 @@ const char* termination(LeastSquaresStatus status) {
 } // namespace
 
 int main(int argc, char* argv[]) {
+    const auto program_start = Clock::now();
     if (argc == 2 && std::string_view(argv[1]) == "--print-defaults") {
         const BasinHeatInverseSolveRequest request;
         write_basin_forward_settings(std::cout, BasinForwardSettings{});
@@ -60,6 +62,8 @@ int main(int argc, char* argv[]) {
     }
     bool petsc_initialized = false;
     try {
+        BasinInverseTimings timings;
+        const std::filesystem::path output(argv[2]);
         BasinForwardSettings settings;
         BasinHeatInverseSolveRequest request;
         double initial_flux = default_initial_flux;
@@ -108,22 +112,32 @@ int main(int argc, char* argv[]) {
                 "1D initialization requires --section-x and at least one --section-well");
         if (index < argc)
             throw std::invalid_argument("Unknown option: " + std::string(argv[index]));
+        auto stage_start = Clock::now();
         if (PetscInitializeNoArguments() != PETSC_SUCCESS)
             throw std::runtime_error("Cannot initialize PETSc");
         petsc_initialized = true;
+        timings.initialization_s = elapsed_seconds(stage_start);
         {
             const auto start = Clock::now();
-            const std::filesystem::path input(argv[1]), output(argv[2]);
+            const std::filesystem::path input(argv[1]);
             std::filesystem::create_directories(output);
             std::cout << "Reading prepared input data...\n" << std::flush;
+            stage_start = Clock::now();
             auto basin_input = BasinInput::read(input);
-            std::cout << "Prepared input read; building epoch grids...\n" << std::flush;
             auto observations = BasinHeatObservationData::read(input / "observations.csv");
+            timings.input_s = elapsed_seconds(stage_start);
+            std::cout << "Prepared input read; building epoch grids...\n" << std::flush;
             std::optional<BasinForwardSolver1D> section;
-            if (section_x)
+            if (section_x) {
+                stage_start = Clock::now();
                 section.emplace(basin_input, *section_x, settings);
+                timings.initial_guess_s += elapsed_seconds(stage_start);
+            }
+            stage_start = Clock::now();
             BasinForwardSolver forward(std::move(basin_input), settings);
+            timings.setup_s = elapsed_seconds(stage_start);
             std::cout << "Epoch grids ready; starting inverse problem...\n" << std::flush;
+            stage_start = Clock::now();
             if (!initial_path.empty())
                 forward.set_parameters(read_basin_parameters(initial_path));
             if (initial_path.empty() || section) {
@@ -138,9 +152,14 @@ int main(int argc, char* argv[]) {
                 section.reset();
             }
             request.initial_parameters = forward.parameter_space().values();
+            timings.initial_guess_s += elapsed_seconds(stage_start);
+            stage_start = Clock::now();
             write_basin_parameters(output / "initial_parameters.csv", forward.parameter_space());
+            timings.output_s += elapsed_seconds(stage_start);
+            stage_start = Clock::now();
             BasinHeatInverseSolver solver(
                 BasinObjective(std::move(forward), std::move(observations)));
+            timings.setup_s += elapsed_seconds(stage_start);
             auto& objective = solver.objective();
             const auto points = objective.observations().points();
             int temperature_count = 0, reflectance_count = 0;
@@ -171,9 +190,11 @@ int main(int argc, char* argv[]) {
                         "temperature_in_tolerance,temperature_count,"
                         "reflectance_in_tolerance,reflectance_count,elapsed_s\n"
                      << std::setprecision(17);
+            stage_start = Clock::now();
             const Eigen::VectorXd parameters =
                 solver.solve(request, [&](int iteration, int evaluation, const Eigen::VectorXd&,
                                           const Eigen::VectorXd& r) {
+                    const auto progress_start = Clock::now();
                     const double elapsed = elapsed_seconds(start);
                     const double value = least_squares_objective(r);
                     const auto normalized = objective.residuals_in_error_units(r);
@@ -191,7 +212,11 @@ int main(int argc, char* argv[]) {
                               << "; Ro=" << reflectance_inside << '/' << reflectance_count
                               << "; elapsed=" << elapsed << " s\n"
                               << std::flush;
+                    timings.progress_s += elapsed_seconds(progress_start);
                 });
+            timings.optimization_s = elapsed_seconds(stage_start);
+            timings.evaluations = objective.evaluation_statistics();
+            stage_start = Clock::now();
             const auto& result = solver.optimization_result();
             const auto normalized = objective.residuals_in_error_units(result.residuals);
             const auto [temperature_inside, reflectance_inside] = count_within_errors(normalized);
@@ -230,15 +255,30 @@ int main(int argc, char* argv[]) {
                       << "; max residual=" << normalized.lpNorm<Eigen::Infinity>()
                       << "; T=" << temperature_inside << '/' << temperature_count
                       << "; Ro=" << reflectance_inside << '/' << reflectance_count << '\n';
+            summary.close();
+            comparison.close();
+            progress.close();
+            if (!summary || !comparison || !progress)
+                throw std::runtime_error("Cannot write inverse results");
+            timings.output_s += elapsed_seconds(stage_start);
             if (save_forward) {
                 std::cout << "Saving forward fields for recovered heat flux...\n" << std::flush;
                 final_forward.set_intermediate_snapshots(settings.intermediate_snapshots);
-                (void)final_forward.solve(output / "forward");
+                timings.final_forward_s = final_forward.solve(output / "forward").timings.total_s;
                 std::cout << "Recovered forward fields saved\n" << std::flush;
             }
         }
-        if (petsc_initialized)
-            PetscFinalize();
+        stage_start = Clock::now();
+        PetscFinalize();
+        petsc_initialized = false;
+        timings.initialization_s += elapsed_seconds(stage_start);
+        timings.total_s = elapsed_seconds(program_start);
+        write_basin_inverse_statistics(std::cout, timings);
+        std::ofstream statistics(output / "timings.txt");
+        write_basin_inverse_statistics(statistics, timings);
+        statistics.close();
+        if (!statistics)
+            throw std::runtime_error("Cannot write program timing report");
     } catch (const std::exception& error) {
         if (petsc_initialized)
             PetscFinalize();

@@ -4,7 +4,6 @@
 #include "basin/physics/thermal_properties.hpp"
 #include "numerics/nonlinear/nonlinear_system.hpp"
 #include "numerics/time/semi_discrete_system.hpp"
-#include "numerics/timing.hpp"
 
 #include <span>
 
@@ -20,10 +19,6 @@ public:
                   HeatBoundaryData bc);
 
     [[nodiscard]] Eigen::Index size() const noexcept;
-
-    [[nodiscard]] const AssemblyTimings& property_timings() const noexcept {
-        return property_timings_;
-    }
 
     void assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& r) const override;
     void assemble_matrix(const Eigen::VectorXd& T, Matrix& M) const override;
@@ -49,7 +44,7 @@ public:
     void assemble_matrix(const Eigen::VectorXd& T, double alpha, Matrix& M) const override;
 
 private:
-    void update_coefficients(const Eigen::VectorXd& T, double& property_s) const;
+    void update_coefficients(const Eigen::VectorXd& T) const;
     void prepare_faces();
     void add_accumulation_residual(const Eigen::VectorXd& dT_dt, Eigen::VectorXd& r) const;
     template <class Sparse>
@@ -70,5 +65,4 @@ private:
     mutable bool coefficients_ready_ = false;
     mutable Matrix pattern_;
     mutable std::vector<CsrMatrix::StorageIndex> slots_;
-    mutable AssemblyTimings property_timings_;
 };
