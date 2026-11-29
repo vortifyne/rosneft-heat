@@ -37,6 +37,18 @@ class DesktopValidationTest(unittest.TestCase):
         for key in ('linear-atol','nonlinear-atol','linear-rtol','nonlinear-rtol'):
             self.assertEqual(validate_options({key:'0'}), {key:'0'})
 
+    def test_inverse_workbook_list_keeps_optional_flux_last(self):
+        from pipeline import input_workbooks
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inverse = input_workbooks(root, inverse=True)
+            self.assertEqual(inverse[-2:], ('TemperatureWellData.xlsx', 'VitriniteWellData.xlsx'))
+            flux = 'Heat_Flow_Basal.xlsx'
+            self.assertNotIn(flux, inverse)
+            self.assertIn(flux, input_workbooks(root, inverse=False))
+            (root / flux).touch()
+            self.assertEqual(input_workbooks(root, inverse=True), (*inverse, flux))
+
     def test_reports_missing_files_and_corrupt_workbook(self):
         from pipeline import REQUIRED
         with tempfile.TemporaryDirectory() as temporary:

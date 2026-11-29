@@ -22,22 +22,28 @@ EDITABLE = ('dx', 'dz', 'dt-ma', 'rdp-tol', 'linear-method', 'pc',
             'nonlinear-rtol', 'nonlinear-atol', 'nonlinear-maxiter')
 CHOICES = {'linear-method': ('gmres', 'bicgstab', 'lu'),
            'pc': ('ilu', 'ilu2', 'gamg', 'boomeramg')}
-REQUIRED = ('Depth.xlsx', 'Lithology.xlsx', 'Porosity.xlsx', 'Tsurf.xlsx',
-            'Heat_Flow_Basal.xlsx', 'lithotype_properties.xlsx')
+_LAYER_PROPERTIES = ('Lithology.xlsx', 'Porosity.xlsx', 'Tsurf.xlsx')
+_BASAL_FLUX = 'Heat_Flow_Basal.xlsx'
+_MATERIAL_PROPERTIES = 'lithotype_properties.xlsx'
+_OBSERVATIONS = ('TemperatureWellData.xlsx', 'VitriniteWellData.xlsx')
+REQUIRED = ('Depth.xlsx', *_LAYER_PROPERTIES, _BASAL_FLUX, _MATERIAL_PROPERTIES)
 _STOP_GRACE_S = 3.0
 
 
 def root_dir() -> Path:
     if getattr(sys, 'frozen', False):
         return Path(sys.executable).resolve().parents[2]
+
     return Path(__file__).resolve().parents[1]
 
 
 def solver_command(inverse=False) -> list[str]:
     root = root_dir()
     launcher = root / ('run_inverse_solver' if inverse else 'run_solver')
+
     if getattr(sys, 'frozen', False):
         return [str(launcher)]
+
     return [str(root / 'build/docker/release' / ('basin_inverse_solver' if inverse else 'basin_forward_solver'))]
 
 
@@ -47,6 +53,7 @@ def self_command() -> list[str]:
 
 def child_environment() -> dict[str, str]:
     env = os.environ.copy()
+
     if getattr(sys, 'frozen', False):
         # The host shell starts before AppRun selects our bundled ELF loader.
         env.pop('LD_LIBRARY_PATH', None)
@@ -64,6 +71,7 @@ def read_defaults(inverse=False) -> dict[str, str]:
 def validate_options(options: dict[str, str]) -> dict[str, str]:
     if set(options) - set(EDITABLE):
         raise ValueError('Unknown editable parameters: ' + ', '.join(sorted(set(options) - set(EDITABLE))))
+
     checked = {}
     for key, value in options.items():
         value = str(value).strip()
@@ -75,14 +83,18 @@ def validate_options(options: dict[str, str]) -> dict[str, str]:
                 number = float(value)
             except ValueError:
                 raise ValueError(f'{key}: enter a number') from None
+
             nonnegative = key == 'rdp-tol' or key.endswith(('-rtol', '-atol'))
             if not math.isfinite(number) or (number < 0 if nonnegative else number <= 0):
                 raise ValueError(f'{key}: expected a finite {"non-negative" if nonnegative else "positive"} value')
+
             if key.endswith('-rtol') and number >= 1:
                 raise ValueError(f'{key}: relative tolerance must be less than 1')
+
             if key.endswith('-maxiter'):
                 if not number.is_integer() or number > 2147483647:
                     raise ValueError(f'{key}: expected a positive integer up to 2147483647')
+
                 value = str(int(number))
             else:
                 value = format(number, '.17g')
@@ -93,30 +105,45 @@ def validate_options(options: dict[str, str]) -> dict[str, str]:
 def create_run_directory(source: Path, output: Path, run_name: str | None = None) -> Path:
     if output == source or source in output.parents:
         raise ValueError('Choose an output directory outside the input directory')
+
     if output == root_dir() or root_dir() in output.parents:
         raise ValueError('Choose an output directory outside the application installation')
+
     if run_name is None:
         run_name = datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:6]
+
     if not run_name.strip() or run_name in ('.', '..') or Path(run_name).name != run_name:
         raise ValueError('Enter a single result folder name.')
+
     output.mkdir(parents=True, exist_ok=True)
     directory = output / f'{source.name}_run-{run_name}'
+
     try:
         directory.mkdir()
     except FileExistsError:
         raise ValueError(f'Result folder already exists: {directory}. Choose another name.') from None
+
     return directory
+
+
+def input_workbooks(directory: Path, *, inverse: bool):
+    """Workbook names in tree order, including optional inverse flux when present."""
+    if not inverse:
+        return REQUIRED
+
+    names = ('Depth.xlsx', *_LAYER_PROPERTIES, _MATERIAL_PROPERTIES, *_OBSERVATIONS)
+    return (*names, _BASAL_FLUX) if (directory / _BASAL_FLUX).is_file() else names
 
 
 def validate_input(directory: Path, inverse=False) -> None:
     """Validate workbook structures before invoking the existing converter."""
     import numpy as np
     import pandas as pd
+
     if not directory.is_dir():
         raise ValueError(f'Input directory does not exist: {directory}')
-    required = tuple(name for name in REQUIRED if name != 'Heat_Flow_Basal.xlsx') if inverse else REQUIRED
-    if inverse:
-        required += ('TemperatureWellData.xlsx', 'VitriniteWellData.xlsx')
+
+    required = input_workbooks(directory, inverse=inverse)
     missing = [name for name in required if not (directory / name).is_file()]
     if missing:
         raise ValueError('Missing input files: ' + ', '.join(missing))
@@ -133,62 +160,82 @@ def validate_input(directory: Path, inverse=False) -> None:
     geometry = workbook('Depth.xlsx', sheet_name=None)
     if not geometry:
         raise ValueError('Depth.xlsx contains no layers')
+
     for name, frame in geometry.items():
         if frame.empty or frame.shape[1] < 5:
             raise ValueError(f'Depth.xlsx / {name}: expected geometry columns')
+
         values = frame.iloc[:, :5].to_numpy(dtype=float)
         if not np.isfinite(values).all() or np.any(values[:, 3] < values[:, 2]):
             raise ValueError(f'Depth.xlsx / {name}: invalid depths or missing values')
+
         for age, rows in frame.groupby(frame.columns[1], sort=False):
             if len(rows) < 2 or not np.all(np.diff(rows.iloc[:, 0].to_numpy(float)) > 0):
                 raise ValueError(f'Depth.xlsx / {name} / {age}: X must increase strictly')
     ages = {float(age) for frame in geometry.values() for age in frame.iloc[:, 1]}
+
     if len(ages) < 2:
         raise ValueError('At least two configuration ages are required')
+
     lithology_codes = set()
-    for filename in (name for name in REQUIRED[1:-1]
-                     if not inverse or name != 'Heat_Flow_Basal.xlsx' or (directory / name).is_file()):
+    for filename in (*_LAYER_PROPERTIES, _BASAL_FLUX):
+        if filename not in required:
+            continue
         pages = workbook(filename, sheet_name=None)
         if set(pages) != set(geometry):
             raise ValueError(f'{filename}: layer sheets do not match Depth.xlsx')
         for name, frame in pages.items():
             if frame.shape[1] != 8 or len(frame) != len(geometry[name]):
                 raise ValueError(f'{filename} / {name}: expected 8 columns and matching rows')
+
             values = frame.to_numpy(dtype=float)
             if not np.isfinite(values).all():
                 raise ValueError(f'{filename} / {name}: non-numeric or missing values')
+
             if not np.array_equal(values[:, :5], geometry[name].iloc[:, :5].to_numpy(float)):
                 raise ValueError(f'{filename} / {name}: geometry or row order differs from Depth.xlsx')
+
             if filename == 'Porosity.xlsx' and ((values[:, 5:] < 0).any() or (values[:, 5:] > 100).any()):
                 raise ValueError(f'{filename} / {name}: porosity must lie within 0..100 percent')
+
             if filename == 'Lithology.xlsx':
                 lithology_codes.update(values[:, 7].astype(int))
-    properties = workbook(REQUIRED[-1])
+    properties = workbook(_MATERIAL_PROPERTIES)
+
     if properties.empty or properties.shape[1] < 10:
         raise ValueError('lithotype_properties.xlsx: expected 10 property columns')
+
     if not np.isfinite(properties.iloc[:, [0, 2, 3, 5, 9]].to_numpy(float)).all():
         raise ValueError('lithotype_properties.xlsx: material properties must be finite')
     codes = set(properties.iloc[:, 0].astype(int))
 
     if not lithology_codes <= codes:
         raise ValueError('Lithology.xlsx contains unknown lithotype codes')
+
     if inverse:
         import re
         count = 0
-        for filename in ('TemperatureWellData.xlsx', 'VitriniteWellData.xlsx'):
+
+        for filename in _OBSERVATIONS:
             frame = workbook(filename)
+
             if frame.empty or len(frame.columns) % 2:
                 raise ValueError(f'{filename}: expected pairs of depth/value columns')
+
             for column in range(0, len(frame.columns), 2):
                 if not re.search(r'\(([0-9.]+) m\)', str(frame.columns[column])):
                     raise ValueError(f'{filename}: missing well X coordinate in column title')
+
                 pair = frame.iloc[:, column:column + 2]
                 if (pair.isna().any(axis=1) & ~pair.isna().all(axis=1)).any():
                     raise ValueError(f'{filename}: incomplete depth/value observation')
+
                 values = pair.dropna().to_numpy(dtype=float)
                 if not np.isfinite(values).all() or (values[:, 1] == 0).any():
                     raise ValueError(f'{filename}: observations must be finite with nonzero measurement error')
+
                 count += len(values)
+
         if not count:
             raise ValueError('No well observations found')
 

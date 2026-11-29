@@ -91,7 +91,7 @@ class ViewerHost(QtWidgets.QWidget):
             return
         def work(emit, cancelled):
             from viewer_data import load_directory
-            from organizer_viewer import PropData
+            from viewer_model import PropData
             data = load_directory(directory, emit, cancelled, prepare=PropData)
             return data, sum(prop.nbytes for prop in data[0].values())
         self.task = Task(work)

@@ -4,6 +4,8 @@ import json
 import math
 from pathlib import Path
 
+from flux_parameters import validate_knots
+
 from pipeline import Pipeline as ForwardPipeline, self_command, solver_command
 from pipeline import read_defaults as native_defaults, validate_input as common_validate_input
 from pipeline import check_results as check_field_results
@@ -35,44 +37,38 @@ def validate_input(directory):
 def validate_options(options):
     if set(options) - set(EDITABLE):
         raise ValueError('Неизвестные параметры: ' + ', '.join(sorted(set(options) - set(EDITABLE))))
+
     checked = validate_forward_options({key: value for key, value in options.items() if key in FORWARD_PARAMETERS})
     for key, raw in options.items():
         if key in FORWARD_PARAMETERS:
             continue
+
         if key in INVERSE_CHOICES:
             value = str(raw).strip()
             if value not in INVERSE_CHOICES[key]:
                 raise ValueError(f'{key}: выберите одно из {", ".join(INVERSE_CHOICES[key])}')
             checked[key] = value
             continue
+
         try:
             value = float(str(raw).strip())
         except ValueError:
             raise ValueError(f'{key}: введите число') from None
+
         if not math.isfinite(value) or (value < 0 if key == 'residual-tol' else value <= 0):
             raise ValueError(f'{key}: недопустимое значение')
+
         if key == 'initial-q' and not 50 <= value <= 100:
             raise ValueError('initial-q: ожидается от 50 до 100 мВт/м² (границы решателя).')
+
         if key in ('maxiter', 'maxfev'):
             if not value.is_integer() or value > 2147483647:
                 raise ValueError(f'{key}: введите положительное целое число до 2147483647')
+
             checked[key] = str(int(value))
         else:
             checked[key] = format(value, '.17g')
     return checked
-
-def validate_knots(ages, flux, endpoints=None):
-    import numpy as np
-    ages, flux = np.asarray(ages, dtype=float), np.asarray(flux, dtype=float)
-    if (ages.ndim != 1 or ages.size < 2 or not np.isfinite(ages).all()
-            or not (np.diff(ages) < 0).all()):
-        raise ValueError('At least two knots with strictly decreasing ages are required.')
-    if endpoints is not None and (ages[0], ages[-1]) != tuple(endpoints):
-        raise ValueError('Knot endpoints must match the oldest and youngest configurations.')
-    if (flux.shape != ages.shape or not np.isfinite(flux).all() or (flux < 50).any()
-            or (flux > 100).any() or (np.diff(flux) > 0).any()):
-        raise ValueError('Heat flux must stay within 50–100 mW/m² and never increase toward the present.')
-
 
 def check_results(source, directory):
     import numpy as np

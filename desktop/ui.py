@@ -10,6 +10,7 @@ import pipeline
 import inverse_pipeline
 from background_task import Task
 from folder_picker import FolderPicker
+from parameterization_button import ParameterizationButton
 from viewer_host import ViewerHost
 from profile_view import ProfileButton
 
@@ -169,13 +170,10 @@ class ModePage(QtWidgets.QWidget):
         main_layout.addWidget(self.table, 1)
         fields = QtWidgets.QFormLayout()
         if self.inverse:
-            self.ages = ()
-            self.age_task = None
-            self.flux_source = None
-            self.flux_settings = self.default_flux_settings()
-            self.edit_parameters = QtWidgets.QPushButton('Edit parameterization…')
-            fields.addRow(self.edit_parameters)
-            self.edit_parameters.clicked.connect(self.open_flux_editor)
+            self.flux = ParameterizationButton(self.format_value(self.defaults['initial-q']), self)
+            self.flux.availability_changed.connect(self._update_start_button)
+            self.flux.failed.connect(self.append_log)
+            fields.addRow(self.flux)
         self.source_choice = FolderChoice('Load a data folder first')
         self.source_choice.currentIndexChanged.connect(self.source_changed)
         fields.addRow('Input data', self.source_choice)
@@ -193,8 +191,7 @@ class ModePage(QtWidgets.QWidget):
         for button in (self.pick_button, self.start_button, self.stop_button, self.performance):
             actions.addWidget(button)
         self.start_button.setEnabled(False)
-        if self.inverse:
-            self.update_flux_controls()
+        self._update_start_button()
         self.pick_button.clicked.connect(self.pick_folder)
         self.picker.selected.connect(self.add_directory)
         self.picker.failed.connect(lambda error: self.append_log(str(error)))
@@ -268,11 +265,7 @@ class ModePage(QtWidgets.QWidget):
         values = {key:editor.currentText() if isinstance(editor, QtWidgets.QComboBox) else editor.text()
                 for key,editor in self.editors.items()}
         if self.inverse:
-            settings = self.flux_settings
-            values['parameterization'] = 'manual' if settings['custom_mode'] else 'default'
-            values['initial-approximation'] = 'manual' if settings['manual_mode'] else 'constant'
-            if not settings['manual_mode']:
-                values['initial-q'] = settings['constant']
+            values.update(self.flux.settings.options())
         return values
 
     def add_directory(self, directory):
@@ -293,13 +286,7 @@ class ModePage(QtWidgets.QWidget):
         self.tree.addTopLevelItem(root)
         root.setExpanded(False)
         self.sources[directory] = root
-        names = list(pipeline.REQUIRED)
-        if self.inverse:
-            names = [name for name in names if name != 'Heat_Flow_Basal.xlsx']
-            names += ['TemperatureWellData.xlsx', 'VitriniteWellData.xlsx']
-            if (directory / 'Heat_Flow_Basal.xlsx').is_file():
-                names.append('Heat_Flow_Basal.xlsx')
-        for name in names:
+        for name in pipeline.input_workbooks(directory, inverse=self.inverse):
             if (directory / name).is_file():
                 child = QtWidgets.QTreeWidgetItem([name])
                 child.setToolTip(0, str(directory/name))
@@ -316,67 +303,16 @@ class ModePage(QtWidgets.QWidget):
     def source_changed(self):
         self.performance.select(self.latest_results.get(self.active))
         self.tree.setCurrentItem(self.sources.get(self.active))
-        self.start_button.setEnabled(self.active is not None and not self.running)
-
         if self.inverse:
-            if self.flux_source != self.active:
-                if self.age_task:
-                    self.age_task.cancel()
-                self.flux_source = self.active
-                self.age_task = None
-                self.ages = ()
-                self.flux_settings = self.default_flux_settings()
-            self.update_flux_controls()
+            self.flux.set_source(self.active)
+        self._update_start_button()
 
-    def default_flux_settings(self):
-        return dict(custom_mode=False, manual_mode=False, custom=None, manual={},
-                    constant=self.format_value(self.defaults['initial-q']))
-
-    def update_flux_controls(self):
-        loading = self.age_task is not None
+    def _update_start_button(self):
         available = self.active is not None and not self.running
-        self.edit_parameters.setEnabled(available and not loading)
-        self.edit_parameters.setText('Reading ages…' if loading else 'Edit parameterization…')
-        self.start_button.setEnabled(available and not loading)
-
-    def load_flux_ages(self):
-        source = self.active
-        def read(_emit, cancelled):
-            from viewer_data import configuration_ages
-            return configuration_ages(source / 'Depth.xlsx', cancelled)
-        task = self.age_task = Task(read)
-        def done(ages):
-            if self.age_task is task:
-                self.age_task = None
-                self.ages = ages
-                self.update_flux_controls()
-                if self.isVisible():
-                    self.open_flux_editor()
-        def failed(error):
-            if self.age_task is task:
-                self.age_task = None
-                self.append_log(str(error))
-                self.update_flux_controls()
-        task.start(done, failed)
-
-    def open_flux_editor(self):
-        from flux_editor import FluxDialog
-        if not self.ages:
-            self.load_flux_ages()
-            self.update_flux_controls()
-            return
-        dialog = FluxDialog(self.ages, self.flux_settings, self)
-        if dialog.exec_() == QtWidgets.QDialog.Accepted:
-            self.flux_settings = dialog.settings()
-
-    def initial_knots(self):
-        settings = self.flux_settings
-        if not (settings['manual_mode'] or settings['custom_mode']):
-            return None
-        base = settings['custom'] if settings['custom_mode'] else tuple((age, 75.) for age in self.ages)
-        if settings['manual_mode']:
-            return settings['manual'].get(settings['custom_mode'], base)
-        return tuple((age, float(settings['constant'])) for age, _ in base)
+        if self.inverse:
+            available = available and not self.flux.loading
+            self.flux.setEnabled(available)
+        self.start_button.setEnabled(available)
 
     def select_item(self, item, _previous):
         if item is not None and not self.running:
@@ -399,8 +335,8 @@ class ModePage(QtWidgets.QWidget):
     def cancel_background_work(self):
         self.picker.cancel()
         self.viewer.cancel()
-        if self.inverse and self.age_task:
-            self.age_task.cancel()
+        if self.inverse:
+            self.flux.cancel()
 
     def tab_changed(self, *_):
         directory = self.result_choice.currentData()
@@ -413,12 +349,10 @@ class ModePage(QtWidgets.QWidget):
         self.table.setEnabled(not running)
         self.tree.setEnabled(not running)
         self.pick_button.setEnabled(not running)
-        self.start_button.setEnabled(not running)
         self.source_choice.setEnabled(not running and self.source_choice.count() > 0)
         self.run_name.setEnabled(not running)
         self.stop_button.setEnabled(running)
-        if self.inverse:
-            self.update_flux_controls()
+        self._update_start_button()
 
     def start(self):
         if self.running:
@@ -427,7 +361,7 @@ class ModePage(QtWidgets.QWidget):
             if self.active is None:
                 raise ValueError('Pick a folder with data first.')
             options = self.engine.validate_options(self.values())
-            extra = {'knots': self.initial_knots()} if self.inverse else {}
+            extra = {'knots': self.flux.initial_knots()} if self.inverse else {}
         except Exception as error:
             self.append_log(str(error))
             return

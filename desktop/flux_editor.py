@@ -3,7 +3,7 @@ import numpy as np
 import pyqtgraph as pg
 from PyQt5 import QtCore, QtWidgets
 
-from inverse_pipeline import validate_knots
+from flux_parameters import FluxSettings, validate_knots
 
 
 class FluxPlot(pg.PlotWidget):
@@ -117,8 +117,8 @@ class FluxDialog(QtWidgets.QDialog):
         self.setWindowTitle('Edit parameterization')
         self.resize(1050, 460)
         self.ages = ages
-        self.custom = settings['custom'] or ((ages[0], 75.), (ages[-1], 75.))
-        self.manual = dict(settings['manual'])
+        self.custom = settings.custom or ((ages[0], 75.), (ages[-1], 75.))
+        self.manual = dict(settings.manual)
         layout = QtWidgets.QVBoxLayout(self)
         self.setStyleSheet("""
             QLineEdit#constantFlux, QDoubleSpinBox {
@@ -152,11 +152,11 @@ class FluxDialog(QtWidgets.QDialog):
         self.hints = {}
         self.parameter_mode = QtWidgets.QComboBox()
         self.parameter_mode.addItems(['Configuration ages', 'Custom knots'])
-        self.parameter_mode.setCurrentIndex(int(settings['custom_mode']))
+        self.parameter_mode.setCurrentIndex(int(settings.custom_mode))
         self.initial_mode = QtWidgets.QComboBox()
         self.initial_mode.addItems(['Constant', 'Manual curve'])
-        self.initial_mode.setCurrentIndex(int(settings['manual_mode']))
-        self.constant = QtWidgets.QLineEdit(settings['constant'])
+        self.initial_mode.setCurrentIndex(int(settings.manual_mode))
+        self.constant = QtWidgets.QLineEdit(settings.constant)
         self.constant.setObjectName('constantFlux')
         self.left = FluxPlot(self.custom, True)
         self.right = FluxPlot(self.custom, False)
@@ -326,6 +326,10 @@ class FluxDialog(QtWidgets.QDialog):
             super().accept()
 
     def settings(self):
-        return dict(custom_mode=bool(self.parameter_mode.currentIndex()),
-                    manual_mode=bool(self.initial_mode.currentIndex()), constant=self.constant.text(),
-                    custom=self.custom, manual=self.manual)
+        return FluxSettings(
+            constant=self.constant.text(),
+            custom_mode=bool(self.parameter_mode.currentIndex()),
+            manual_mode=bool(self.initial_mode.currentIndex()),
+            custom=self.custom,
+            manual=self.manual,
+        )
