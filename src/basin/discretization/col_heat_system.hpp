@@ -7,7 +7,6 @@
 #include "numerics/timing.hpp"
 
 #include <span>
-#include <vector>
 
 class ColHeatSystem final : public SemiDiscreteSystem, public NonlinearSystem {
 public:
@@ -60,19 +59,8 @@ private:
     void assemble_newton_matrix(const Vector& T, SparseMatrix& M) const override;
 
     void update_coefficients(const Vector& T, double& property_s) const;
-    [[nodiscard]] double horizontal_transmissibility(const HorizontalFace& face) const;
-
-    void add_mpfa_residual(const Vector& T, Vector& r) const;
-    void add_mpfa_matrix() const;
-    void add_surface_step_residual(const Vector& T, Vector& r) const;
-    void add_surface_step_matrix() const;
-    void add_horizontal_flux_residual(const Vector& T, Vector& r) const;
-    void add_horizontal_flux_matrix() const;
-    void add_boundary_residual(const Vector& T, Vector& r) const;
-    void add_boundary_matrix() const;
-    void add_source_residual(Vector& r) const;
+    void prepare_faces();
     void add_accumulation_residual(const Vector& dT_dt, Vector& r) const;
-    void add_accumulation_matrix(double alpha) const;
     void assemble_matrix(const Vector& T, double alpha, SparseMatrix& M) const;
 
     const ColGrid* grid_ = nullptr;
@@ -83,6 +71,12 @@ private:
     mutable std::vector<double> A_;
     mutable std::vector<double> rho_c_;
     HeatBoundaryData bc_;
-    mutable std::vector<MatrixTriplet> triplets_;
+    mutable std::vector<ConductiveFace> interior_, surface_;
+    mutable std::vector<VerticalFactors> vertical_;
+    std::vector<double> areas_;
+    mutable Vector cached_T_;
+    mutable bool coefficients_ready_ = false;
+    mutable SparseMatrix pattern_;
+    mutable std::vector<SparseMatrix::StorageIndex> slots_;
     mutable AssemblyTimings property_timings_;
 };

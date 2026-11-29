@@ -4,160 +4,151 @@
 #include <cmath>
 #include <stdexcept>
 
-namespace {
-
-void add_term(FluxStencil& stencil, const std::size_t P, const double a) {
-    for (std::size_t i = 0; i < stencil.size; ++i) {
-        if (stencil.cells[i] == P) {
-            stencil.a[i] += a;
-            return;
+void update_vertical_factors(const ColGrid& grid, std::span<const double> lambda,
+                             std::vector<VerticalFactors>& factors) {
+    if (factors.empty()) {
+        factors.reserve(grid.cells.size());
+        for (const auto& cell : grid.cells) {
+            const double h = 0.5 * cell.height();
+            if (!(h > 0))
+                throw std::runtime_error("Invalid vertical sample height");
+            factors.push_back({h, cell.upward ? 0.0 : 1.0 / h, 0.0});
         }
     }
-    stencil.cells[stencil.size] = P;
-    stencil.a[stencil.size++] = a;
-}
-
-void add_scaled(FluxStencil& target, const FluxStencil& source, const double scale) {
-    for (std::size_t i = 0; i < source.size; ++i) {
-        add_term(target, source.cells[i], scale * source.a[i]);
+    for (const auto& f : grid.horizontal_faces) {
+        const auto p = f.upper_cell, n = f.lower_cell;
+        const double denominator =
+            lambda[n] * factors[p].half_height + lambda[p] * factors[n].half_height;
+        if (!(denominator > 0))
+            throw std::runtime_error("Invalid horizontal conductance");
+        const double inverse = 1.0 / denominator;
+        factors[p].downward = lambda[n] * inverse;
+        factors[n].upward = lambda[p] * inverse;
     }
-    target.b += scale * source.b;
+    for (auto p : grid.bottom_cells)
+        factors[p].downward = -1.0 / lambda[p];
 }
 
-FluxStencil difference(const std::size_t P, const FluxStencil& sample) {
-    FluxStencil result;
-    add_term(result, P, 1.0);
-    add_scaled(result, sample, -1.0);
-    return result;
-}
-
-double vertical_sample(const ColGrid& grid, const std::size_t P, const bool upward,
-                       const std::span<const double> lambda, const HeatBoundaryData& bc,
-                       FluxStencil& sample) {
-    const ColCell& cell_P = grid.cells[P];
-    const Point2D p = cell_P.center();
-    const auto N = upward ? cell_P.upward : cell_P.downward;
-    const double z_f = upward ? cell_P.z_top : cell_P.z_bottom;
-    const double d_P = std::abs(z_f - p.z);
-    if (N) {
-        const ColCell& cell_N = grid.cells[*N];
-        const double d_N = std::abs(cell_N.center().z - z_f);
-        const double denom = lambda[P] * d_N + lambda[*N] * d_P;
-        const double w_N = lambda[*N] * d_P / denom;
-        add_term(sample, P, 1.0 - w_N);
-        add_term(sample, *N, w_N);
-    } else if (upward) {
-        sample.b = bc.T_surf({p.x, z_f});
-    } else {
-        add_term(sample, P, 1.0);
-        sample.b = d_P * bc.q_basal({p.x, z_f}) / lambda[P];
-    }
-    return z_f - p.z;
-}
-
-void one_sided_flux(const ColGrid& grid, const std::size_t P, const std::size_t N, const double x_f,
-                    const std::span<const double> lambda, const HeatBoundaryData& bc,
-                    FluxStencil& stencil) {
-    const Point2D p = grid.cells[P].center();
-    const Point2D n = grid.cells[N].center();
-    const double d_P = std::abs(x_f - p.x);
-    const double d_N = std::abs(n.x - x_f);
-    const double denom = lambda[P] * d_N + lambda[N] * d_P;
-    if (!(d_P > 0.0) || !(d_N > 0.0) || !(denom > 0.0)) {
+ConductiveFace::ConductiveFace(const ColGrid& grid, const VerticalSubface& f)
+    : length_(f.length()) {
+    const auto& p = grid.cells[f.left_cell];
+    const auto& n = grid.cells[f.right_cell];
+    cells[0] = p.index;
+    cells[1] = n.index;
+    d_P_ = 0.5 * p.width();
+    d_N_ = 0.5 * n.width();
+    if (!(d_P_ > 0 && d_N_ > 0 && p.center().x < f.x && f.x < n.center().x))
         throw std::runtime_error("Invalid nonmatching vertical-interface geometry");
-    }
-    const double w_N = lambda[N] * d_P / denom;
-    FluxStencil target;
-    add_term(target, P, 1.0 - w_N);
-    add_term(target, N, w_N);
-    // This form keeps the vertical direction independent of conductivity rounding.
-    const Point2D d{x_f - p.x, w_N * (n.z - p.z)};
-    const double a_x = lambda[P] / std::abs(d.x);
-    FluxStencil vertical;
-    const double dz = vertical_sample(grid, P, d.z >= 0.0, lambda, bc, vertical);
-    double a_z = -a_x * d.z / dz;
-    const double scale = std::max(1.0, a_x);
-    if (a_z < -1.0e-12 * scale) {
-        throw std::runtime_error("Nonmatching column has no positive vertical flux stencil");
-    }
-    a_z = std::max(0.0, a_z);
-    stencil = difference(P, target);
-    for (std::size_t i = 0; i < stencil.size; ++i) {
-        stencil.a[i] *= a_x;
-    }
-    stencil.b *= a_x;
-    add_scaled(stencil, difference(P, vertical), a_z);
+    const double dz = n.center().z - p.center().z;
+    offset_ = std::abs(dz);
+    // Keep the upper neighbours in the ILU pattern when the correction is zero.
+    select_sample(grid, 0, dz >= 0);
+    select_sample(grid, 1, dz <= 0);
 }
 
-} // namespace
-
-double evaluate_flux(const FluxStencil& stencil, const std::span<const double> T) {
-    double result = stencil.b;
-    for (std::size_t i = 0; i < stencil.size; ++i) {
-        result += stencil.a[i] * T[stencil.cells[i]];
-    }
-    return result;
+ConductiveFace::ConductiveFace(const HorizontalFace& f) : length_(f.length), horizontal_(true) {
+    cells[0] = f.upper_cell;
+    cells[1] = f.lower_cell;
 }
 
-void compute_mpfa_flux(const ColGrid& grid, const VerticalSubface& face,
-                       const std::span<const double> lambda, const HeatBoundaryData& bc,
-                       FluxStencil& stencil) {
-    const auto P = face.left_cell;
-    const auto N = face.right_cell;
-    stencil.size = 0;
-    stencil.b = 0.0;
-    FluxStencil s_P;
-    FluxStencil s_N;
-    one_sided_flux(grid, P, N, face.x, lambda, bc, s_P);
-    one_sided_flux(grid, N, P, face.x, lambda, bc, s_N);
-    // Harmonic-point weights; 1/2 is valid only for equal normal conductances.
-    const double d_P = std::abs(face.x - grid.cells[P].center().x);
-    const double d_N = std::abs(grid.cells[N].center().x - face.x);
-    const double g_P = lambda[P] / d_P;
-    const double g_N = lambda[N] / d_N;
-    const double g_sum = g_P + g_N;
-    const double w_P = g_N / g_sum;
-    const double w_N = g_P / g_sum;
-    add_scaled(stencil, s_P, w_P * face.length());
-    add_scaled(stencil, s_N, -w_N * face.length());
-}
-
-void compute_surface_flux(const ColGrid& grid, const VerticalBoundaryFace& face,
-                          const std::span<const double> lambda, const HeatBoundaryData& bc,
-                          FluxStencil& stencil) {
-    const auto P = face.cell;
-    const auto& cell_P = grid.cells[P];
-    const Point2D p = cell_P.center();
-    const Point2D p_f{face.x, face.center_z()};
-    const Point2D d{p_f.x - p.x, p_f.z - p.z};
-    if (!(d.x * face.outward_x > 0.0)) {
+ConductiveFace::ConductiveFace(const ColGrid& grid, const VerticalBoundaryFace& f)
+    : length_(f.length()), surface_{f.x, f.center_z()} {
+    const auto& p = grid.cells[f.cell];
+    cells[0] = p.index;
+    const auto center = p.center();
+    const double dx = surface_.x - center.x, dz = surface_.z - center.z;
+    if (!(dx * f.outward_x > 0))
         throw std::runtime_error("Invalid vertical surface-step geometry");
+    d_P_ = 0.5 * p.width();
+    if (std::abs(dz) > 1e-14 * std::max({1.0, p.height(), std::abs(center.z)})) {
+        offset_ = std::abs(dz);
+        select_sample(grid, 0, dz > 0);
     }
-    FluxStencil boundary_value;
-    boundary_value.b = bc.T_surf(p_f);
-    const double a_x = lambda[P] / std::abs(d.x);
-    stencil = difference(P, boundary_value);
-    for (std::size_t i = 0; i < stencil.size; ++i) {
-        stencil.a[i] *= a_x;
-    }
-    stencil.b *= a_x;
+}
 
-    const double dz_tol = 1.0e-14 * std::max({1.0, cell_P.height(), std::abs(d.z)});
-    if (std::abs(d.z) > dz_tol) {
-        FluxStencil vertical;
-        const double dz = vertical_sample(grid, P, d.z > 0.0, lambda, bc, vertical);
-        double a_z = -a_x * d.z / dz;
-        const double scale = std::max(1.0, a_x);
-        if (a_z < -1.0e-12 * scale) {
-            throw std::runtime_error("Surface step has no positive vertical flux stencil");
-        }
-        a_z = std::max(0.0, a_z);
-        add_scaled(stencil, difference(P, vertical), a_z);
+ConductiveFace::ConductiveFace(const ColCell& top)
+    : length_(top.width()), d_P_(0.5 * top.height()), surface_{top.center().x, top.z_top} {
+    cells[0] = top.index;
+}
+
+void ConductiveFace::select_sample(const ColGrid& grid, int side, bool upward) {
+    const auto& cell = grid.cells[cells[side]];
+    const auto neighbour = upward ? cell.upward : cell.downward;
+    auto& sample = samples_[side];
+    sample.upward = upward;
+    if (neighbour) {
+        cells[2 + side] = *neighbour;
+    } else {
+        sample.point = {cell.center().x, upward ? cell.z_top : cell.z_bottom};
+        sample.basal = !upward;
     }
-    for (std::size_t i = 0; i < stencil.size; ++i) {
-        stencil.a[i] *= face.length();
+}
+
+void ConductiveFace::update(std::span<const double> lambda,
+                            std::span<const VerticalFactors> vertical) {
+    const double lp = lambda[cells[0]];
+    if (horizontal_) {
+        a[0] = length_ * lp * vertical[cells[0]].downward;
+        a[1] = -a[0];
+        return;
     }
-    stencil.b *= face.length();
+    double G, B_P, B_N = 0;
+    if (cells[1] != absent) {
+        const double ln = lambda[cells[1]];
+        const double denominator = ln * d_P_ + lp * d_N_;
+        if (!(denominator > 0))
+            throw std::runtime_error("Invalid face conductance");
+        const double inverse = 1.0 / denominator;
+        G = length_ * lp * ln * inverse;
+        const double correction = G * offset_ * inverse;
+        B_P = correction * ln * d_P_;
+        B_N = -correction * lp * d_N_;
+    } else {
+        G = length_ * lp / d_P_;
+        B_P = G * offset_;
+    }
+    a[0] = G;
+    a[1] = -G;
+    if (offset_ == 0)
+        return;
+
+    // Each correction multiplies (T_i - T_V) / h_i; eliminate the face temperature T_V.
+    for (int side = 0; side < 2 && cells[side] != absent; ++side) {
+        const double B = side == 0 ? B_P : B_N;
+        auto& sample = samples_[side];
+        const auto neighbour = cells[2 + side];
+        const auto& factors = vertical[cells[side]];
+        const double c = B * (sample.upward ? factors.upward : factors.downward);
+        if (!sample.basal)
+            a[side] += c;
+        if (neighbour != absent)
+            a[2 + side] = -c;
+        else
+            sample.boundary_weight = sample.basal ? c : -c;
+    }
+}
+
+double ConductiveFace::flux(std::span<const double> T, const HeatBoundaryData& bc) const {
+    const double other = cells[1] == absent ? bc.T_surf(surface_) : T[cells[1]];
+    if (offset_ == 0)
+        return a[0] * (T[cells[0]] - other);
+    double F = a[0] * T[cells[0]] + a[1] * other;
+    for (int side = 0; side < 2 && cells[side] != absent; ++side) {
+        const auto& s = samples_[side];
+        if (cells[2 + side] != absent)
+            F += a[2 + side] * T[cells[2 + side]];
+        else
+            F += s.boundary_weight * (s.basal ? bc.q_basal(s.point) : bc.T_surf(s.point));
+    }
+    return F;
+}
+
+double ConductiveFace::basal_derivative() const noexcept {
+    double slope = 0;
+    for (const auto& s : samples_)
+        if (s.basal)
+            slope += s.boundary_weight;
+    return slope;
 }
 
 void interpolate_horizontal_temperature(const ColGrid& grid, std::span<const double> T,

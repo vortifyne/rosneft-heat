@@ -17,11 +17,8 @@ TEST(ColHeatSystem, ReproducesAffineFieldOnSurfaceStaircase) {
     ASSERT_TRUE(grid.basal_vertical_faces.empty());
 
     constexpr double conductivity_value = 2.5;
-    constexpr double x_gradient = 3.0;
     constexpr double z_gradient = -1.25;
-    const auto exact = [](const Point2D point) {
-        return 300.0 + x_gradient * point.x + z_gradient * point.z;
-    };
+    const auto exact = [](const Point2D point) { return 300.0 + z_gradient * point.z; };
     const std::vector<double> lambda(grid.cells.size(), conductivity_value);
     const std::vector<double> production(grid.cells.size(), 0.0);
     Vector T(static_cast<Vector::Index>(grid.cells.size()));
@@ -29,9 +26,7 @@ TEST(ColHeatSystem, ReproducesAffineFieldOnSurfaceStaircase) {
         T[static_cast<Vector::Index>(cell.index)] = exact(cell.center());
     }
     const HeatBoundaryData bc{.T_surf = exact,
-                              .q_basal = [](Point2D) { return conductivity_value * z_gradient; },
-                              .q_left = [](Point2D) { return -conductivity_value * x_gradient; },
-                              .q_right = [](Point2D) { return conductivity_value * x_gradient; }};
+                              .q_basal = [](Point2D) { return conductivity_value * z_gradient; }};
     ColHeatSystem system(grid, lambda, production, bc);
 
     Vector r;
@@ -39,7 +34,7 @@ TEST(ColHeatSystem, ReproducesAffineFieldOnSurfaceStaircase) {
     EXPECT_LT(r.infinity_norm(), 2.0e-11);
     const auto rates =
         energy_rates(grid, {T.native().data(), grid.cells.size()}, lambda, production, bc);
-    EXPECT_NEAR(rates.surface_outflow - rates.basal_inflow - rates.lateral_inflow, 0.0, 2.0e-11);
+    EXPECT_NEAR(rates.surface_outflow - rates.basal_inflow, 0.0, 2.0e-11);
 }
 
 TEST(ColHeatSystem, BasalFluxUsesHorizontalProjectionOnSteppedBottom) {
@@ -125,7 +120,7 @@ TEST(ColHeatSystem, UsesThermalFieldsAndConservesEnergy) {
     }
     EXPECT_NEAR(rates.source, expected_production, 1.0e-12);
     EXPECT_NEAR(r.native().sum(),
-                rates.surface_outflow - rates.basal_inflow - rates.lateral_inflow - rates.source,
+                rates.surface_outflow - rates.basal_inflow - rates.source,
                 1.0e-9);
 }
 
@@ -152,4 +147,55 @@ TEST(ColHeatSystem, MpfaKeepsCsrPatternWhenConductivityChanges) {
         EXPECT_EQ(first.native_csr().outerIndexPtr()[i], second.native_csr().outerIndexPtr()[i]);
     for (Vector::Index i = 0; i < first.nonzero_count(); ++i)
         EXPECT_EQ(first.native_csr().innerIndexPtr()[i], second.native_csr().innerIndexPtr()[i]);
+}
+
+TEST(ColHeatSystem, ReusesGeometryAcrossStorageOrdersAndReadsCurrentBoundaryData) {
+    const auto grid = make_test_column_grid(3, 2, 3.0, 2.0);
+    const std::vector<double> lambda(grid.cells.size(), 2.0), source(grid.cells.size(), 0.0);
+    double surface = 300.0;
+    ColHeatSystem system(grid, lambda, source, {.T_surf = [&](Point2D) { return surface; },
+                                                .q_basal = [](Point2D) { return 0.0; }});
+    Vector T(system.size());
+    T.set_constant(surface);
+    Vector r;
+    system.assemble_residual(T, r);
+    EXPECT_LT(r.infinity_norm(), 1e-12);
+    surface += 2.0;
+    system.assemble_residual(T, r);
+    EXPECT_LT(r[grid.top_cells.front()], 0.0);
+
+    SparseMatrix csr(system.size(), system.size(), SparseStorageOrder::csr);
+    SparseMatrix csc(system.size(), system.size(), SparseStorageOrder::csc);
+    system.assemble_matrix(T, csr);
+    system.assemble_matrix(T, csc);
+    csr.set_zero();
+    system.assemble_matrix(T, csr);
+    EXPECT_TRUE(csr.native_csr().isApprox(SparseMatrix::CsrNativeType(csc.native_csc())));
+    EXPECT_GT(csr.coefficient(0, 0), 0.0);
+}
+
+TEST(ColHeatSystem, KeepsZeroMpfaEntriesForAlignedCenters) {
+    const BasinGeometry geometry{.x = {0.0, 1.0, 2.0},
+                                 .z = {{0.0, 0.0, 0.0}, {2.0, 2.0, 2.0}},
+                                 .layers = {{1, 0.0, 2.0}}};
+    const auto grid = make_col_grid(geometry, geometry.x, 1.0);
+    const std::vector<double> lambda(grid.cells.size(), 2.0), source(grid.cells.size(), 0.0);
+    const ColHeatSystem system(grid, lambda, source, {.T_surf = [](Point2D) { return 300.0; },
+                                                      .q_basal = [](Point2D) { return 0.0; }});
+    Vector T(system.size());
+    T.set_constant(300.0);
+    SparseMatrix matrix(system.size(), system.size(), SparseStorageOrder::csr);
+    system.assemble_matrix(T, matrix);
+
+    for (std::size_t column : {0U, 1U}) {
+        const auto row = grid.columns[column].back();
+        const auto neighbour = grid.columns[1 - column].front();
+        const auto& csr = matrix.native_csr();
+        SparseMatrix::CsrNativeType::InnerIterator entry(csr, row);
+        while (entry && entry.col() < static_cast<Vector::Index>(neighbour))
+            ++entry;
+        ASSERT_TRUE(entry);
+        EXPECT_EQ(entry.col(), static_cast<Vector::Index>(neighbour));
+        EXPECT_DOUBLE_EQ(entry.value(), 0.0);
+    }
 }

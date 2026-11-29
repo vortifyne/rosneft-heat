@@ -261,12 +261,11 @@ TEST(ColHeatSystem, AdvancesAffineFieldOnIndependentColumns) {
     const ColGrid grid = make_col_grid(source, layout, dz);
     constexpr double conductivity_value = 2.5;
     constexpr double capacity_value = 1.7;
-    constexpr double x_gradient = 3.0;
     constexpr double z_gradient = -1.25;
     constexpr double time_gradient = 0.4;
     constexpr double final_time = 0.2;
     const auto exact = [](Point2D point, double time) {
-        return 300.0 + x_gradient * point.x + z_gradient * point.z + time_gradient * time;
+        return 300.0 + z_gradient * point.z + time_gradient * time;
     };
     const std::vector<double> lambda(grid.cells.size(), conductivity_value);
     const std::vector<double> source_rate(grid.cells.size(), capacity_value * time_gradient);
@@ -278,9 +277,7 @@ TEST(ColHeatSystem, AdvancesAffineFieldOnIndependentColumns) {
 
     ColHeatSystem system(grid, lambda, source_rate,
                          {.T_surf = [exact](Point2D point) { return exact(point, final_time); },
-                          .q_basal = [](Point2D) { return conductivity_value * z_gradient; },
-                          .q_left = [](Point2D) { return -conductivity_value * x_gradient; },
-                          .q_right = [](Point2D) { return conductivity_value * x_gradient; }},
+                          .q_basal = [](Point2D) { return conductivity_value * z_gradient; }},
                          capacity);
     TimeIntegrator integrator;
     integrator.set_initial_solution(0.0, initial);

@@ -1,17 +1,9 @@
 #include "basin/discretization/col_heat_system.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
-
-namespace {
-
-std::size_t matrix_triplet_capacity(const ColGrid& grid) {
-    return 2 * grid.cells.size() + 8 * grid.vertical_subfaces.size() +
-           2 * grid.surface_vertical_faces.size() + 4 * grid.horizontal_faces.size();
-}
-
-} // namespace
 
 ColHeatSystem::ColHeatSystem(const ColGrid& grid, std::span<const double> lambda,
                              std::span<const double> A, HeatBoundaryData bc,
@@ -25,7 +17,7 @@ ColHeatSystem::ColHeatSystem(const ColGrid& grid, std::span<const double> lambda
     if (!bc_.T_surf || !bc_.q_basal) {
         throw std::invalid_argument("Nonmatching-column boundary functions must be set");
     }
-    triplets_.reserve(matrix_triplet_capacity(grid));
+    prepare_faces();
 }
 
 ColHeatSystem::ColHeatSystem(const ColGrid& grid, std::span<const double> phi,
@@ -39,7 +31,7 @@ ColHeatSystem::ColHeatSystem(const ColGrid& grid, std::span<const double> phi,
     if (!bc_.T_surf || !bc_.q_basal) {
         throw std::invalid_argument("Nonmatching-column boundary functions must be set");
     }
-    triplets_.reserve(matrix_triplet_capacity(grid));
+    prepare_faces();
 }
 
 void ColHeatSystem::assemble_newton_matrix(const Vector&, SparseMatrix&) const {
@@ -68,37 +60,61 @@ Vector::Index ColHeatSystem::size() const noexcept {
     return static_cast<Vector::Index>(grid_->cells.size());
 }
 
+void ColHeatSystem::prepare_faces() {
+    areas_.reserve(grid_->cells.size());
+    for (const auto& cell : grid_->cells)
+        areas_.push_back(cell.area());
+    interior_.reserve(grid_->vertical_subfaces.size() + grid_->horizontal_faces.size());
+    for (const auto& f : grid_->vertical_subfaces)
+        interior_.emplace_back(*grid_, f);
+    for (const auto& f : grid_->horizontal_faces)
+        interior_.emplace_back(f);
+
+    surface_.reserve(grid_->surface_vertical_faces.size() + grid_->top_cells.size());
+    for (const auto& f : grid_->surface_vertical_faces)
+        surface_.emplace_back(*grid_, f);
+    for (auto p : grid_->top_cells)
+        surface_.emplace_back(grid_->cells[p]);
+}
+
 void ColHeatSystem::update_coefficients(const Vector& T, double& property_s) const {
-    if (T.size() != size()) {
+    if (T.size() != size())
         throw std::invalid_argument("Nonmatching-column solution size does not match the grid");
-    }
+    if (coefficients_ready_ && (lithotypes_.empty() || cached_T_.native() == T.native()))
+        return;
+    coefficients_ready_ = false;
     if (!lithotypes_.empty()) {
         const auto start = Clock::now();
         update_thermal_fields({T.native().data(), static_cast<std::size_t>(T.size())}, phi_,
                               lithotypes_, fluid_, lambda_, rho_c_, A_);
         property_s += elapsed_seconds(start);
+        cached_T_ = T;
     }
-}
-
-double ColHeatSystem::horizontal_transmissibility(const HorizontalFace& face) const {
-    const auto P = face.upper_cell;
-    const auto N = face.lower_cell;
-    const auto& cell_P = grid_->cells[P];
-    const auto& cell_N = grid_->cells[N];
-    const double d_P = face.z - cell_P.center().z;
-    const double d_N = cell_N.center().z - face.z;
-    return face.length / ((d_P / lambda_[P]) + (d_N / lambda_[N]));
+    update_vertical_factors(*grid_, lambda_, vertical_);
+    for (auto& f : interior_)
+        f.update(lambda_, vertical_);
+    for (auto& f : surface_)
+        f.update(lambda_, vertical_);
+    coefficients_ready_ = true;
 }
 
 void ColHeatSystem::assemble_residual(const Vector& T, Vector& r) const {
     update_coefficients(T, property_timings_.residual_s);
+    const std::span<const double> values{T.native().data(), static_cast<std::size_t>(T.size())};
     r.resize(size());
-    r.set_zero();
-    add_mpfa_residual(T, r);
-    add_surface_step_residual(T, r);
-    add_horizontal_flux_residual(T, r);
-    add_boundary_residual(T, r);
-    add_source_residual(r);
+    for (const auto& cell : grid_->cells)
+        r[cell.index] = -A_[cell.index] * areas_[cell.index];
+    for (const auto& face : interior_) {
+        const double F = face.flux(values, bc_);
+        r[face.cells[0]] += F;
+        r[face.cells[1]] -= F;
+    }
+    for (const auto& face : surface_)
+        r[face.cells[0]] += face.flux(values, bc_);
+    for (auto P : grid_->bottom_cells) {
+        const auto& cell = grid_->cells[P];
+        r[P] -= bc_.q_basal({cell.center().x, cell.z_bottom}) * cell.width();
+    }
 }
 
 void ColHeatSystem::assemble_residual(double, const Vector& T, const Vector& dT_dt,
@@ -127,15 +143,72 @@ void ColHeatSystem::assemble_matrix(NonlinearMethod method, double, const Vector
 
 void ColHeatSystem::assemble_matrix(const Vector& T, double alpha, SparseMatrix& M) const {
     update_coefficients(T, property_timings_.matrix_s);
-    triplets_.clear();
-    add_mpfa_matrix();
-    add_surface_step_matrix();
-    add_horizontal_flux_matrix();
-    add_boundary_matrix();
-    // Prescribed sources and Neumann data have no matrix contribution.
-    add_accumulation_matrix(alpha);
-    M.resize(size(), size());
-    M.set_from_triplets(triplets_);
+    const auto entries = [&](auto add) {
+        for (const auto& f : interior_) {
+            for (int j = 0; j < 4; ++j) {
+                const auto col = f.cells[j];
+                if (col == ConductiveFace::absent)
+                    continue;
+                add(f.cells[0], col, f.a[j]);
+                add(f.cells[1], col, -f.a[j]);
+            }
+        }
+        for (const auto& f : surface_) {
+            add(f.cells[0], f.cells[0], f.a[0]);
+            if (f.cells[2] != ConductiveFace::absent)
+                add(f.cells[0], f.cells[2], f.a[2]);
+        }
+        if (!rho_c_.empty())
+            for (const auto& cell : grid_->cells)
+                add(cell.index, cell.index, alpha * areas_[cell.index] * rho_c_[cell.index]);
+    };
+
+    const auto order = M.storage_order();
+    if (slots_.empty() || pattern_.storage_order() != order) {
+        std::vector<MatrixTriplet> triplets;
+        triplets.reserve(8 * interior_.size() + 2 * surface_.size() + areas_.size());
+        entries([&](std::size_t row, std::size_t col, double value) {
+            triplets.emplace_back(row, col, value);
+        });
+        if (order == SparseStorageOrder::tridiagonal) {
+            M.resize(size(), size());
+            M.set_from_triplets(triplets);
+            return;
+        }
+        slots_.clear();
+        pattern_ = SparseMatrix(size(), size(), order);
+        pattern_.set_from_triplets(triplets);
+        decltype(slots_) positions;
+        positions.reserve(triplets.size());
+        const auto locate = [&](auto& matrix) {
+            for (const auto& e : triplets)
+                positions.push_back(static_cast<SparseMatrix::StorageIndex>(
+                    &matrix.coeffRef(e.row(), e.col()) - matrix.valuePtr()));
+        };
+        if (order == SparseStorageOrder::csr)
+            locate(pattern_.native_csr());
+        else
+            locate(pattern_.native_csc());
+        slots_ = std::move(positions);
+    }
+    // Callers may pass a fresh matrix, or reuse one filled by another system.
+    const auto fill = [&](auto& matrix, const auto& pattern) {
+        if (matrix.rows() != size() || matrix.cols() != size() || !matrix.isCompressed() ||
+            matrix.nonZeros() != pattern.nonZeros() ||
+            !std::equal(pattern.outerIndexPtr(), pattern.outerIndexPtr() + size() + 1,
+                        matrix.outerIndexPtr()) ||
+            !std::equal(pattern.innerIndexPtr(), pattern.innerIndexPtr() + pattern.nonZeros(),
+                        matrix.innerIndexPtr()))
+            matrix = pattern;
+        auto* values = matrix.valuePtr();
+        std::fill_n(values, matrix.nonZeros(), 0.0);
+        std::size_t pos = 0;
+        entries([&](std::size_t, std::size_t, double value) { values[slots_[pos++]] += value; });
+    };
+    if (order == SparseStorageOrder::csr)
+        fill(M.native_csr(), pattern_.native_csr());
+    else
+        fill(M.native_csc(), pattern_.native_csc());
 }
 
 Eigen::MatrixXd ColHeatSystem::assemble_ddm_step(const Vector& T, double dt,
@@ -150,13 +223,14 @@ Eigen::MatrixXd ColHeatSystem::assemble_ddm_step(const Vector& T, double dt,
     Eigen::MatrixXd rhs(size(), previous.cols());
     for (const auto& cell : grid_->cells) {
         const auto i = cell.index;
-        rhs.row(i) = alpha * cell.area() * rho_c_[i] * previous.row(i) +
+        rhs.row(i) = alpha * areas_[i] * rho_c_[i] * previous.row(i) +
                      basal[i] * dq_deta.native().transpose();
     }
     return rhs;
 }
 
-Vector ColHeatSystem::assemble_ddm_matrix(const Vector& T, double alpha, SparseMatrix& matrix) const {
+Vector ColHeatSystem::assemble_ddm_matrix(const Vector& T, double alpha,
+                                          SparseMatrix& matrix) const {
     // Picard matrix freezes coefficients at T; use Newton matrix for exact derivatives.
     assemble_matrix(T, alpha, matrix);
 
@@ -165,137 +239,14 @@ Vector ColHeatSystem::assemble_ddm_matrix(const Vector& T, double alpha, SparseM
     for (const auto cell : grid_->bottom_cells)
         basal[cell] += grid_->cells[cell].width();
 
-    // Unit basal flux and zero surface temperature isolate the MPFA boundary constant.
-    const HeatBoundaryData unit{.T_surf = [](Point2D) { return 0.0; },
-                                .q_basal = [](Point2D) { return 1.0; }};
-    FluxStencil stencil;
-    for (const auto& face : grid_->vertical_subfaces) {
-        if (grid_->cells[face.left_cell].downward && grid_->cells[face.right_cell].downward)
-            continue;
-        compute_mpfa_flux(*grid_, face, lambda_, unit, stencil);
-        basal[face.left_cell] -= stencil.b;
-        basal[face.right_cell] += stencil.b;
+    for (const auto& f : interior_) {
+        const double slope = f.basal_derivative();
+        basal[f.cells[0]] -= slope;
+        basal[f.cells[1]] += slope;
     }
-    for (const auto& face : grid_->surface_vertical_faces) {
-        if (!grid_->cells[face.cell].downward) {
-            compute_surface_flux(*grid_, face, lambda_, unit, stencil);
-            basal[face.cell] -= stencil.b;
-        }
-    }
+    for (const auto& f : surface_)
+        basal[f.cells[0]] -= f.basal_derivative();
     return basal;
-}
-
-void ColHeatSystem::add_mpfa_residual(const Vector& T, Vector& r) const {
-    const std::span<const double> values{T.native().data(), static_cast<std::size_t>(T.size())};
-    FluxStencil stencil;
-    for (const auto& face : grid_->vertical_subfaces) {
-        const auto P = face.left_cell;
-        const auto N = face.right_cell;
-        compute_mpfa_flux(*grid_, face, lambda_, bc_, stencil);
-        const double F = evaluate_flux(stencil, values);
-        r[static_cast<Vector::Index>(P)] += F;
-        r[static_cast<Vector::Index>(N)] -= F;
-    }
-}
-
-void ColHeatSystem::add_mpfa_matrix() const {
-    FluxStencil stencil;
-    for (const auto& face : grid_->vertical_subfaces) {
-        const auto P = face.left_cell;
-        const auto N = face.right_cell;
-        compute_mpfa_flux(*grid_, face, lambda_, bc_, stencil);
-        for (std::size_t i = 0; i < stencil.size; ++i) {
-            triplets_.emplace_back(static_cast<Vector::Index>(P),
-                                   static_cast<Vector::Index>(stencil.cells[i]), stencil.a[i]);
-        }
-        for (std::size_t i = 0; i < stencil.size; ++i) {
-            triplets_.emplace_back(static_cast<Vector::Index>(N),
-                                   static_cast<Vector::Index>(stencil.cells[i]), -stencil.a[i]);
-        }
-    }
-}
-
-void ColHeatSystem::add_surface_step_residual(const Vector& T, Vector& r) const {
-    const std::span<const double> values{T.native().data(), static_cast<std::size_t>(T.size())};
-    FluxStencil stencil;
-    for (const auto& face : grid_->surface_vertical_faces) {
-        compute_surface_flux(*grid_, face, lambda_, bc_, stencil);
-        r[static_cast<Vector::Index>(face.cell)] += evaluate_flux(stencil, values);
-    }
-}
-
-void ColHeatSystem::add_surface_step_matrix() const {
-    FluxStencil stencil;
-    for (const auto& face : grid_->surface_vertical_faces) {
-        compute_surface_flux(*grid_, face, lambda_, bc_, stencil);
-        for (std::size_t i = 0; i < stencil.size; ++i) {
-            triplets_.emplace_back(static_cast<Vector::Index>(face.cell),
-                                   static_cast<Vector::Index>(stencil.cells[i]), stencil.a[i]);
-        }
-    }
-}
-
-void ColHeatSystem::add_horizontal_flux_residual(const Vector& T, Vector& r) const {
-    for (const auto& face : grid_->horizontal_faces) {
-        const auto P = face.upper_cell;
-        const auto N = face.lower_cell;
-        const double F = horizontal_transmissibility(face) *
-                         (T[static_cast<Vector::Index>(P)] - T[static_cast<Vector::Index>(N)]);
-        r[static_cast<Vector::Index>(P)] += F;
-        r[static_cast<Vector::Index>(N)] -= F;
-    }
-}
-
-void ColHeatSystem::add_horizontal_flux_matrix() const {
-    for (const auto& face : grid_->horizontal_faces) {
-        const auto P = face.upper_cell;
-        const auto N = face.lower_cell;
-        const double a_PN = horizontal_transmissibility(face);
-        triplets_.emplace_back(static_cast<Vector::Index>(P), static_cast<Vector::Index>(P), a_PN);
-        triplets_.emplace_back(static_cast<Vector::Index>(P), static_cast<Vector::Index>(N), -a_PN);
-        triplets_.emplace_back(static_cast<Vector::Index>(N), static_cast<Vector::Index>(P), -a_PN);
-        triplets_.emplace_back(static_cast<Vector::Index>(N), static_cast<Vector::Index>(N), a_PN);
-    }
-}
-
-void ColHeatSystem::add_boundary_residual(const Vector& T, Vector& r) const {
-    for (const std::size_t P : grid_->top_cells) {
-        const auto& cell = grid_->cells[P];
-        const double a_PN = lambda_[P] * cell.width() / (0.5 * cell.height());
-        r[static_cast<Vector::Index>(P)] +=
-            a_PN * (T[static_cast<Vector::Index>(P)] - bc_.T_surf({cell.center().x, cell.z_top}));
-    }
-    for (const std::size_t P : grid_->bottom_cells) {
-        const auto& cell = grid_->cells[P];
-        r[static_cast<Vector::Index>(P)] -=
-            bc_.q_basal({cell.center().x, cell.z_bottom}) * cell.width();
-    }
-    const auto add_lateral = [&r](const auto& flux_function, const auto& column,
-                                  const auto& cells) {
-        if (!flux_function) {
-            return;
-        }
-        for (const std::size_t P : column) {
-            const auto& cell = cells[P];
-            r[static_cast<Vector::Index>(P)] -= flux_function(cell.center()) * cell.height();
-        }
-    };
-    add_lateral(bc_.q_left, grid_->columns.front(), grid_->cells);
-    add_lateral(bc_.q_right, grid_->columns.back(), grid_->cells);
-}
-
-void ColHeatSystem::add_boundary_matrix() const {
-    for (const std::size_t P : grid_->top_cells) {
-        const auto& cell = grid_->cells[P];
-        const double a_PN = lambda_[P] * cell.width() / (0.5 * cell.height());
-        triplets_.emplace_back(static_cast<Vector::Index>(P), static_cast<Vector::Index>(P), a_PN);
-    }
-}
-
-void ColHeatSystem::add_source_residual(Vector& r) const {
-    for (const auto& cell : grid_->cells) {
-        r[static_cast<Vector::Index>(cell.index)] -= A_[cell.index] * cell.area();
-    }
 }
 
 void ColHeatSystem::add_accumulation_residual(const Vector& dT_dt, Vector& r) const {
@@ -304,16 +255,6 @@ void ColHeatSystem::add_accumulation_residual(const Vector& dT_dt, Vector& r) co
     }
     for (const auto& cell : grid_->cells) {
         const auto index = static_cast<Vector::Index>(cell.index);
-        r[index] += cell.area() * rho_c_[cell.index] * dT_dt[index];
-    }
-}
-
-void ColHeatSystem::add_accumulation_matrix(double alpha) const {
-    if (alpha == 0.0 || rho_c_.empty()) {
-        return;
-    }
-    for (const auto& cell : grid_->cells) {
-        const auto index = static_cast<Vector::Index>(cell.index);
-        triplets_.emplace_back(index, index, alpha * cell.area() * rho_c_[cell.index]);
+        r[index] += areas_[cell.index] * rho_c_[cell.index] * dT_dt[index];
     }
 }

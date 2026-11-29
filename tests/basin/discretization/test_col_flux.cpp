@@ -22,12 +22,13 @@ TEST(ColFlux, ReproducesAffineFluxOnMergedSubfaces) {
         .T_surf =
             [](const Point2D point) { return 300.0 + x_gradient * point.x + z_gradient * point.z; },
         .q_basal = [](Point2D) { return 2.5 * z_gradient; }};
-    FluxStencil stencil;
+    std::vector<VerticalFactors> vertical;
+    update_vertical_factors(grid, lambda, vertical);
     for (const auto& face : grid.vertical_subfaces) {
-        compute_mpfa_flux(grid, face, lambda, boundary, stencil);
-        ASSERT_LE(stencil.size, 4U);
+        ConductiveFace flux(grid, face);
+        flux.update(lambda, vertical);
         const double expected = -2.5 * x_gradient * face.length();
-        EXPECT_NEAR(evaluate_flux(stencil, T), expected, 2.0e-12);
+        EXPECT_NEAR(flux.flux(T, boundary), expected, 2.0e-12);
     }
 }
 
@@ -64,10 +65,12 @@ TEST(ColFlux, UsesHarmonicNormalFluxAcrossMaterialJump) {
                                 300.0 + flux_scale + 0.5 * flux_scale / 1000.0};
     const HeatBoundaryData boundary{.T_surf = [](Point2D) { return 300.0; },
                                     .q_basal = [](Point2D) { return 0.0; }};
-    FluxStencil stencil;
     ASSERT_EQ(grid.vertical_subfaces.size(), 1U);
-    compute_mpfa_flux(grid, grid.vertical_subfaces.front(), lambda, boundary, stencil);
-    EXPECT_NEAR(evaluate_flux(stencil, T), -flux_scale, 2.0e-11);
+    std::vector<VerticalFactors> vertical;
+    update_vertical_factors(grid, lambda, vertical);
+    ConductiveFace flux(grid, grid.vertical_subfaces.front());
+    flux.update(lambda, vertical);
+    EXPECT_NEAR(flux.flux(T, boundary), -flux_scale, 2.0e-11);
 }
 
 TEST(ColFlux, ReconstructsLinearTemperatureAtHorizontalNodes) {

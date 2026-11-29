@@ -4,15 +4,12 @@
 #include "numerics/algebra/vector.hpp"
 
 #include <array>
-#include <cstddef>
-#include <functional>
+#include <limits>
 #include <span>
 
 struct HeatBoundaryData {
     std::function<double(Point2D)> T_surf;  // Surface temperature [K].
     std::function<double(Point2D)> q_basal; // Inward flux per horizontal projection [W/m^2].
-    std::function<double(Point2D)> q_left{};
-    std::function<double(Point2D)> q_right{};
 };
 
 // Reconstruct interface temperatures from the two half-cell thermal resistances.
@@ -25,20 +22,40 @@ void interpolate_horizontal_temperature(const ColGrid& grid, std::span<const dou
                                                             const Eigen::MatrixXd& cell_S,
                                                             const Vector& dq_deta);
 
-// sum(a[i] * T[cells[i]]) + b; at most four cells for MPFA.
-struct FluxStencil {
-    std::array<std::size_t, 4> cells{};
-    std::array<double, 4> a{};
-    std::size_t size = 0;
-    double b = 0.0;
+struct VerticalFactors {
+    double half_height, upward, downward;
 };
 
-[[nodiscard]] double evaluate_flux(const FluxStencil& stencil, std::span<const double> T);
+// Reuse the half-heights for this grid while updating the vertical slopes at each temperature.
+void update_vertical_factors(const ColGrid& grid, std::span<const double> lambda,
+                             std::vector<VerticalFactors>& factors);
 
-void compute_mpfa_flux(const ColGrid& grid, const VerticalSubface& face,
-                       std::span<const double> lambda, const HeatBoundaryData& bc,
-                       FluxStencil& stencil);
+// Integrated flux through one conductive face, oriented out of P.
+// Four temperature columns in order: P, N, vertical neighbour of P, vertical neighbour of N.
+struct ConductiveFace {
+    static constexpr auto absent = std::numeric_limits<std::size_t>::max();
+    std::array<std::size_t, 4> cells{absent, absent, absent, absent};
+    std::array<double, 4> a{};
 
-void compute_surface_flux(const ColGrid& grid, const VerticalBoundaryFace& face,
-                          std::span<const double> lambda, const HeatBoundaryData& bc,
-                          FluxStencil& stencil);
+    ConductiveFace(const ColGrid& grid, const VerticalSubface& face);
+    explicit ConductiveFace(const HorizontalFace& face);
+    ConductiveFace(const ColGrid& grid, const VerticalBoundaryFace& surface);
+    explicit ConductiveFace(const ColCell& top);
+
+    void update(std::span<const double> lambda, std::span<const VerticalFactors> vertical);
+    double flux(std::span<const double> T, const HeatBoundaryData& bc) const;
+    double basal_derivative() const noexcept;
+
+private:
+    struct VerticalSample {
+        Point2D point{};
+        bool upward = false;
+        bool basal = false;
+        double boundary_weight = 0.0;
+    };
+    void select_sample(const ColGrid& grid, int side, bool upward);
+    double length_, d_P_ = 0.0, d_N_ = 0.0, offset_ = 0.0;
+    Point2D surface_{};
+    bool horizontal_ = false;
+    std::array<VerticalSample, 2> samples_{};
+};

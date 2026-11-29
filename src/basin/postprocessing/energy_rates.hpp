@@ -9,7 +9,6 @@ struct HeatBoundaryData;
 struct EnergyRates {
     double surface_outflow = 0.0;
     double basal_inflow = 0.0;
-    double lateral_inflow = 0.0;
     double source = 0.0;
 };
 

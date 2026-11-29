@@ -178,16 +178,18 @@ double material_interface_outflow(const ColGrid& grid, const std::span<const dou
                                   const Vector& T, const HeatBoundaryData& bc, const int layer) {
     const auto values =
         std::span<const double>(T.native().data(), static_cast<std::size_t>(T.size()));
-    FluxStencil stencil;
     double result = 0.0;
+    std::vector<VerticalFactors> vertical;
+    update_vertical_factors(grid, lambda, vertical);
     for (const auto& face : grid.vertical_subfaces) {
         const int left_layer = grid.cells[face.left_cell].layer_id;
         const int right_layer = grid.cells[face.right_cell].layer_id;
         if (left_layer == right_layer) {
             continue;
         }
-        compute_mpfa_flux(grid, face, lambda, bc, stencil);
-        const double left_to_right = evaluate_flux(stencil, values);
+        ConductiveFace flux(grid, face);
+        flux.update(lambda, vertical);
+        const double left_to_right = flux.flux(values, bc);
         if (left_layer == layer) {
             result += left_to_right;
         } else if (right_layer == layer) {
@@ -312,27 +314,30 @@ VerificationCase tilted_contact_case(const double contrast) {
     constexpr double intercept = 0.7;
     constexpr double slope = 0.3;
     constexpr double flux_scale = 5.0;
+    constexpr double kx = std::numbers::pi / kWidth;
+    // The contact slope vanishes at the insulated sides.
+    const auto contact = [](double x) { return intercept + (slope / kx) * (1.0 - std::cos(kx * x)); };
     VerificationCase result;
     result.name = "tilted_contact";
     result.parameter = contrast;
-    result.geometry = two_layer_geometry([](const double x) { return intercept + slope * x; },
+    result.geometry = two_layer_geometry(contact,
                                          [](double) { return 0.0; }, [](double) { return 2.6; });
-    result.exact = [contrast](const double x, const double z, const int layer) {
-        const double signed_coordinate = z - (intercept + slope * x);
+    result.exact = [contrast, contact](const double x, const double z, const int layer) {
+        const double signed_coordinate = z - contact(x);
         const double lambda = layer == 1 ? 1.0 : contrast;
         return kBaseTemperature + flux_scale * signed_coordinate / lambda;
     };
     result.lambda = [contrast](Point2D, const int layer) { return layer == 1 ? 1.0 : contrast; };
-    result.source = [](Point2D, int) { return 0.0; };
+    result.source = [](Point2D point, int) {
+        return flux_scale * slope * kx * std::cos(kx * point.x);
+    };
     result.bc = {.T_surf = [exact = result.exact](
                                const Point2D point) { return exact(point.x, point.z, 1); },
-                 .q_basal = [](Point2D) { return flux_scale; },
-                 .q_left = [](Point2D) { return slope * flux_scale; },
-                 .q_right = [](Point2D) { return -slope * flux_scale; }};
+                 .q_basal = [](Point2D) { return flux_scale; }};
     result.delta_temperature = 20.0;
     result.characteristic_rate = 2.0 * flux_scale * kWidth;
     result.interface_layer = 1;
-    result.expected_interface_outflow = -flux_scale * (1.0 + slope * slope) * kWidth;
+    result.expected_interface_outflow = -flux_scale * (1.0 + 0.5 * slope * slope) * kWidth;
     return result;
 }
 
@@ -359,7 +364,7 @@ Metrics check_case(const VerificationCase& definition, double h) {
     const auto rates =
         energy_rates(grid, {T.T.native().data(), grid.cells.size()}, lambda, source, definition.bc);
     const double balance =
-        rates.surface_outflow - rates.basal_inflow - rates.lateral_inflow - rates.source;
+        rates.surface_outflow - rates.basal_inflow - rates.source;
     EXPECT_LT(std::abs(balance) / definition.characteristic_rate, 1.0e-9);
     if (definition.interface_layer) {
         const double outflow = material_interface_outflow(grid, lambda, T.T, definition.bc,
@@ -429,7 +434,7 @@ double steady_spatial_error(std::size_t nx, std::size_t nz) {
     EXPECT_TRUE(result.converged()) << "residual=" << result.r_norm;
     const auto rates =
         energy_rates(grid, {T.native().data(), grid.cells.size()}, coefficients, source, bc);
-    EXPECT_NEAR(rates.surface_outflow - rates.basal_inflow - rates.lateral_inflow, rates.source,
+    EXPECT_NEAR(rates.surface_outflow - rates.basal_inflow, rates.source,
                 1e-8);
     return area_weighted_error(grid, {T.native().data(), grid.cells.size()}, exact);
 }
