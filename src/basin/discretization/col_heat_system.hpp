@@ -20,11 +20,10 @@ public:
                   std::span<const LithotypeProperties* const> lithotypes, FluidProperties fluid,
                   HeatBoundaryData bc);
 
-    void set_flux_scheme(MultipointFluxScheme scheme) noexcept;
     [[nodiscard]] Vector::Index size() const noexcept;
 
     bool has_fixed_matrix_pattern() const noexcept override {
-        return scheme_ == MultipointFluxScheme::linear;
+        return true;
     }
 
     [[nodiscard]] const AssemblyTimings& property_timings() const noexcept {
@@ -64,9 +63,7 @@ private:
     [[nodiscard]] double horizontal_transmissibility(const HorizontalFace& face) const;
 
     void add_mpfa_residual(const Vector& T, Vector& r) const;
-    void add_nmpfa_residual(const Vector& T, Vector& r) const;
     void add_mpfa_matrix() const;
-    void add_nmpfa_matrix(const Vector& T) const;
     void add_surface_step_residual(const Vector& T, Vector& r) const;
     void add_surface_step_matrix() const;
     void add_horizontal_flux_residual(const Vector& T, Vector& r) const;
@@ -86,7 +83,6 @@ private:
     mutable std::vector<double> A_;
     mutable std::vector<double> rho_c_;
     HeatBoundaryData bc_;
-    MultipointFluxScheme scheme_ = MultipointFluxScheme::linear;
     mutable std::vector<MatrixTriplet> triplets_;
     mutable AssemblyTimings property_timings_;
 };

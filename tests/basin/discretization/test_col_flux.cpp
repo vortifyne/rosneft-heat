@@ -23,14 +23,11 @@ TEST(ColFlux, ReproducesAffineFluxOnMergedSubfaces) {
             [](const Point2D point) { return 300.0 + x_gradient * point.x + z_gradient * point.z; },
         .q_basal = [](Point2D) { return 2.5 * z_gradient; }};
     FluxStencil stencil;
-    for (const MultipointFluxScheme scheme :
-         {MultipointFluxScheme::linear, MultipointFluxScheme::nonlinear_conservative}) {
-        for (const auto& face : grid.vertical_subfaces) {
-            compute_internal_flux(grid, face, scheme, lambda, T, boundary, stencil);
-            ASSERT_LE(stencil.size, 4U);
-            const double expected = -2.5 * x_gradient * face.length();
-            EXPECT_NEAR(evaluate_flux(stencil, T), expected, 2.0e-12);
-        }
+    for (const auto& face : grid.vertical_subfaces) {
+        compute_mpfa_flux(grid, face, lambda, boundary, stencil);
+        ASSERT_LE(stencil.size, 4U);
+        const double expected = -2.5 * x_gradient * face.length();
+        EXPECT_NEAR(evaluate_flux(stencil, T), expected, 2.0e-12);
     }
 }
 
@@ -68,13 +65,9 @@ TEST(ColFlux, UsesHarmonicNormalFluxAcrossMaterialJump) {
     const HeatBoundaryData boundary{.T_surf = [](Point2D) { return 300.0; },
                                     .q_basal = [](Point2D) { return 0.0; }};
     FluxStencil stencil;
-    for (const MultipointFluxScheme scheme :
-         {MultipointFluxScheme::linear, MultipointFluxScheme::nonlinear_conservative}) {
-        ASSERT_EQ(grid.vertical_subfaces.size(), 1U);
-        compute_internal_flux(grid, grid.vertical_subfaces.front(), scheme, lambda, T, boundary,
-                              stencil);
-        EXPECT_NEAR(evaluate_flux(stencil, T), -flux_scale, 2.0e-11);
-    }
+    ASSERT_EQ(grid.vertical_subfaces.size(), 1U);
+    compute_mpfa_flux(grid, grid.vertical_subfaces.front(), lambda, boundary, stencil);
+    EXPECT_NEAR(evaluate_flux(stencil, T), -flux_scale, 2.0e-11);
 }
 
 TEST(ColFlux, ReconstructsLinearTemperatureAtHorizontalNodes) {

@@ -34,17 +34,12 @@ TEST(ColHeatSystem, ReproducesAffineFieldOnSurfaceStaircase) {
                               .q_right = [](Point2D) { return conductivity_value * x_gradient; }};
     ColHeatSystem system(grid, lambda, production, bc);
 
-    for (const MultipointFluxScheme scheme :
-         {MultipointFluxScheme::linear, MultipointFluxScheme::nonlinear_conservative}) {
-        system.set_flux_scheme(scheme);
-        Vector r;
-        system.assemble_residual(T, r);
-        EXPECT_LT(r.infinity_norm(), 2.0e-11);
-        const auto rates =
-            energy_rates(grid, {T.native().data(), grid.cells.size()}, lambda, production, bc);
-        EXPECT_NEAR(rates.surface_outflow - rates.basal_inflow - rates.lateral_inflow, 0.0,
-                    2.0e-11);
-    }
+    Vector r;
+    system.assemble_residual(T, r);
+    EXPECT_LT(r.infinity_norm(), 2.0e-11);
+    const auto rates =
+        energy_rates(grid, {T.native().data(), grid.cells.size()}, lambda, production, bc);
+    EXPECT_NEAR(rates.surface_outflow - rates.basal_inflow - rates.lateral_inflow, 0.0, 2.0e-11);
 }
 
 TEST(ColHeatSystem, BasalFluxUsesHorizontalProjectionOnSteppedBottom) {
@@ -60,55 +55,38 @@ TEST(ColHeatSystem, BasalFluxUsesHorizontalProjectionOnSteppedBottom) {
     ColHeatSystem system(grid, lambda, production, bc);
     Vector T(static_cast<Vector::Index>(grid.cells.size()));
     T.set_constant(300.0);
-    for (const auto scheme :
-         {MultipointFluxScheme::linear, MultipointFluxScheme::nonlinear_conservative}) {
-        system.set_flux_scheme(scheme);
-        Vector r;
-        system.assemble_residual(T, r);
-        EXPECT_NEAR(r.native().sum(), -0.08 * 2.0, 1e-11);
-        const auto rates = energy_rates(grid, {T.native().data(), grid.cells.size()}, lambda,
-                                         production, bc);
-        EXPECT_NEAR(rates.basal_inflow, 0.08 * 2.0, 1e-14);
-    }
+    Vector r;
+    system.assemble_residual(T, r);
+    EXPECT_NEAR(r.native().sum(), -0.08 * 2.0, 1e-11);
+    const auto rates =
+        energy_rates(grid, {T.native().data(), grid.cells.size()}, lambda, production, bc);
+    EXPECT_NEAR(rates.basal_inflow, 0.08 * 2.0, 1e-14);
 }
 
-TEST(ColHeatSystem, PicardMatrixMatchesResidualForBothSchemes) {
+TEST(ColHeatSystem, PicardMatrixMatchesResidual) {
     const BasinGeometry source = make_test_layered_geometry();
     const auto layout = make_column_axis(source.x, 0.55);
     const double dz = 0.55;
     const ColGrid grid = make_col_grid(source, layout, dz);
     const std::vector<double> lambda(grid.cells.size(), 2.5);
     const std::vector<double> production(grid.cells.size(), 0.01);
-    for (const MultipointFluxScheme scheme :
-         {MultipointFluxScheme::linear, MultipointFluxScheme::nonlinear_conservative}) {
-        // Homogeneous boundary data make the constant term independent of NMPFA weights.
-        ColHeatSystem system(grid, lambda, production,
-                             {.T_surf =
-                                  [scheme](const Point2D point) {
-                                      return scheme == MultipointFluxScheme::linear
-                                                 ? 285.0 + point.x
-                                                 : 0.0;
-                                  },
-                              .q_basal =
-                                  [scheme](Point2D) {
-                                      return scheme == MultipointFluxScheme::linear ? 0.08 : 0.0;
-                                  }});
-        system.set_flux_scheme(scheme);
-        Vector zero(static_cast<Vector::Index>(grid.cells.size()));
-        zero.set_zero();
-        Vector value(static_cast<Vector::Index>(grid.cells.size()));
-        for (Vector::Index i = 0; i < value.size(); ++i) {
-            value[i] = 290.0 + static_cast<double>(i);
-        }
-        Vector zero_residual;
-        Vector r;
-        system.assemble_residual(zero, zero_residual);
-        system.assemble_residual(value, r);
-        SparseMatrix M(value.size(), value.size(), SparseStorageOrder::csc);
-        system.assemble_matrix(value, M);
-        const Eigen::VectorXd predicted = M.native_csc() * value.native();
-        EXPECT_LT((r.native() - zero_residual.native() - predicted).norm(), 1.0e-10);
+    ColHeatSystem system(grid, lambda, production,
+                         {.T_surf = [](Point2D point) { return 285.0 + point.x; },
+                          .q_basal = [](Point2D) { return 0.08; }});
+    Vector zero(static_cast<Vector::Index>(grid.cells.size()));
+    zero.set_zero();
+    Vector value(static_cast<Vector::Index>(grid.cells.size()));
+    for (Vector::Index i = 0; i < value.size(); ++i) {
+        value[i] = 290.0 + static_cast<double>(i);
     }
+    Vector zero_residual;
+    Vector r;
+    system.assemble_residual(zero, zero_residual);
+    system.assemble_residual(value, r);
+    SparseMatrix M(value.size(), value.size(), SparseStorageOrder::csc);
+    system.assemble_matrix(value, M);
+    const Eigen::VectorXd predicted = M.native_csc() * value.native();
+    EXPECT_LT((r.native() - zero_residual.native() - predicted).norm(), 1.0e-10);
 }
 
 TEST(ColHeatSystem, UsesThermalFieldsAndConservesEnergy) {
@@ -174,6 +152,4 @@ TEST(ColHeatSystem, MpfaKeepsCsrPatternWhenConductivityChanges) {
         EXPECT_EQ(first.native_csr().outerIndexPtr()[i], second.native_csr().outerIndexPtr()[i]);
     for (Vector::Index i = 0; i < first.nonzero_count(); ++i)
         EXPECT_EQ(first.native_csr().innerIndexPtr()[i], second.native_csr().innerIndexPtr()[i]);
-    system.set_flux_scheme(MultipointFluxScheme::nonlinear_conservative);
-    EXPECT_FALSE(system.has_fixed_matrix_pattern());
 }

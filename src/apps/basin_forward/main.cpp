@@ -59,7 +59,6 @@ int main(int argc, char* argv[]) {
                      "[--dx m] [--dz m] [--dt-ma Ma] [--nonlinear-rtol tolerance] "
                      "[--nonlinear-atol tolerance] [--nonlinear-maxiter n] [--min-height m] "
                      "[--rdp-tol m] [--axis-rdp-tol m] "
-                     "[--scheme linear|nmpfa] "
                      "[--linear-method lu|gmres|bicgstab|fgmres] "
                      "[--pc none|ilu|ilu2|gamg|boomeramg] "
                      "[--pc-reuse none|step|epoch] [--linear-rtol tolerance] [--linear-atol "

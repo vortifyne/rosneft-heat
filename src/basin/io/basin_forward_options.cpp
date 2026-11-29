@@ -97,14 +97,7 @@ void set_basin_forward_option(BasinForwardSettings& settings, std::string_view o
         settings.nonlinear.atol = number(value);
     else if (option == "--nonlinear-maxiter")
         settings.nonlinear.maxiter = iterations(value);
-    else if (option == "--scheme") {
-        if (value == "linear")
-            settings.scheme = MultipointFluxScheme::linear;
-        else if (value == "nmpfa")
-            settings.scheme = MultipointFluxScheme::nonlinear_conservative;
-        else
-            throw std::invalid_argument("Unknown flux scheme");
-    } else
+    else
         throw std::invalid_argument("Unknown option: " + std::string(option));
 }
 
@@ -121,8 +114,6 @@ void write_basin_forward_settings(std::ostream& output, const BasinForwardSettin
         output << "none";
     output << '\n'
            << "min_height=" << settings.dz_min << '\n'
-           << "scheme=" << (settings.scheme == MultipointFluxScheme::linear ? "linear" : "nmpfa")
-           << '\n'
            << "linear_method=" << name(settings.linear_solver.method, kMethods) << '\n'
            << "pc=" << name(settings.linear_solver.preconditioner, kPreconditioners) << '\n'
            << "pc_reuse=" << name(settings.pc_reuse, kReuse) << '\n'

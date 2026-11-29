@@ -21,7 +21,6 @@ tools/run_basin_from_xlsx.sh path/to/input result
 | `--rdp-tol` | Допуск упрощения геометрии, м; 0 отключает | 5 |
 | `--axis-rdp-tol` | Дополнительное упрощение только оси столбцов, м | Отключено |
 | `--min-height` | Минимальная высота ячейки, м | 0.05 |
-| `--scheme` | Схема: `linear` (MPFA), `nmpfa` | `linear` |
 | `--linear-method` | Решатель: `gmres`, `bicgstab`, `lu` (UMFPACK), `fgmres` | `gmres` |
 | `--pc` | Для собственного FGMRES доступны `none`, `ilu`, `ilu2`. Для решателей PETSc также доступны `gamg` и `boomeramg` | `ilu2` |
 | `--pc-reuse` | Повторное использование предобуславливателя: `none`, `step`, `epoch` | `none` |

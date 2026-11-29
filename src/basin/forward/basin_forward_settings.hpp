@@ -1,6 +1,5 @@
 #pragma once
 
-#include "basin/discretization/multipoint_flux_types.hpp"
 #include "numerics/linear/linear_solver.hpp"
 #include "numerics/nonlinear/nonlinear_solver.hpp"
 #include "numerics/time/pc_reuse.hpp"
@@ -18,7 +17,6 @@ struct BasinForwardSettings {
     std::optional<double> axis_rdp_tol = std::nullopt;
     bool intermediate_snapshots = true;
     bool reset_final_maturity = false; // Discard the final new layer's reaction history.
-    MultipointFluxScheme scheme = MultipointFluxScheme::linear;
     LinearSolverOptions linear_solver{.method = LinearMethod::gmres,
                                       .preconditioner = PreconditionerType::ilu2};
     PcReuse pc_reuse = PcReuse::none;

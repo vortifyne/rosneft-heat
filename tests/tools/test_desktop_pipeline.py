@@ -20,7 +20,7 @@ class DesktopValidationTest(unittest.TestCase):
         self.assertEqual(validate_options({'rdp-tol': '0'}), {'rdp-tol': '0'})
 
     def test_rejects_locked_parameters_and_unknown_methods(self):
-        for options in ({'scheme': 'nmpfa'}, {'linear-method': 'unknown'}, {'pc': 'none'}):
+        for options in ({'linear-method': 'unknown'}, {'pc': 'none'}):
             with self.assertRaises(ValueError):
                 validate_options(options)
 

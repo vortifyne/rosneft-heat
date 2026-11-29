@@ -46,10 +46,6 @@ void ColHeatSystem::assemble_newton_matrix(const Vector&, SparseMatrix&) const {
     throw std::invalid_argument("Column-grid heat system currently supports Picard only");
 }
 
-void ColHeatSystem::set_flux_scheme(MultipointFluxScheme scheme) noexcept {
-    scheme_ = scheme;
-}
-
 void ColHeatSystem::interpolate_horizontal_temperature(const Vector& T,
                                                        const HeatBoundaryData& boundaries,
                                                        std::span<double> node_T) const {
@@ -98,10 +94,7 @@ void ColHeatSystem::assemble_residual(const Vector& T, Vector& r) const {
     update_coefficients(T, property_timings_.residual_s);
     r.resize(size());
     r.set_zero();
-    if (scheme_ == MultipointFluxScheme::linear)
-        add_mpfa_residual(T, r);
-    else
-        add_nmpfa_residual(T, r);
+    add_mpfa_residual(T, r);
     add_surface_step_residual(T, r);
     add_horizontal_flux_residual(T, r);
     add_boundary_residual(T, r);
@@ -135,10 +128,7 @@ void ColHeatSystem::assemble_matrix(NonlinearMethod method, double, const Vector
 void ColHeatSystem::assemble_matrix(const Vector& T, double alpha, SparseMatrix& M) const {
     update_coefficients(T, property_timings_.matrix_s);
     triplets_.clear();
-    if (scheme_ == MultipointFluxScheme::linear)
-        add_mpfa_matrix();
-    else
-        add_nmpfa_matrix(T);
+    add_mpfa_matrix();
     add_surface_step_matrix();
     add_horizontal_flux_matrix();
     add_boundary_matrix();
@@ -178,20 +168,13 @@ Vector ColHeatSystem::assemble_ddm_matrix(const Vector& T, double alpha, SparseM
     // Unit basal flux and zero surface temperature isolate the MPFA boundary constant.
     const HeatBoundaryData unit{.T_surf = [](Point2D) { return 0.0; },
                                 .q_basal = [](Point2D) { return 1.0; }};
-    const std::span<const double> values{T.native().data(), static_cast<std::size_t>(T.size())};
     FluxStencil stencil;
     for (const auto& face : grid_->vertical_subfaces) {
         if (grid_->cells[face.left_cell].downward && grid_->cells[face.right_cell].downward)
             continue;
-        double slope;
-        if (scheme_ == MultipointFluxScheme::linear) {
-            compute_mpfa_flux(*grid_, face, lambda_, unit, stencil);
-            slope = stencil.b;
-        } else {
-            compute_nmpfa_flux(*grid_, face, lambda_, values, bc_, stencil, &slope);
-        }
-        basal[face.left_cell] -= slope;
-        basal[face.right_cell] += slope;
+        compute_mpfa_flux(*grid_, face, lambda_, unit, stencil);
+        basal[face.left_cell] -= stencil.b;
+        basal[face.right_cell] += stencil.b;
     }
     for (const auto& face : grid_->surface_vertical_faces) {
         if (!grid_->cells[face.cell].downward) {
@@ -215,17 +198,6 @@ void ColHeatSystem::add_mpfa_residual(const Vector& T, Vector& r) const {
     }
 }
 
-void ColHeatSystem::add_nmpfa_residual(const Vector& T, Vector& r) const {
-    const std::span<const double> values{T.native().data(), static_cast<std::size_t>(T.size())};
-    FluxStencil stencil;
-    for (const auto& face : grid_->vertical_subfaces) {
-        compute_nmpfa_flux(*grid_, face, lambda_, values, bc_, stencil);
-        const double F = evaluate_flux(stencil, values);
-        r[static_cast<Vector::Index>(face.left_cell)] += F;
-        r[static_cast<Vector::Index>(face.right_cell)] -= F;
-    }
-}
-
 void ColHeatSystem::add_mpfa_matrix() const {
     FluxStencil stencil;
     for (const auto& face : grid_->vertical_subfaces) {
@@ -238,20 +210,6 @@ void ColHeatSystem::add_mpfa_matrix() const {
         }
         for (std::size_t i = 0; i < stencil.size; ++i) {
             triplets_.emplace_back(static_cast<Vector::Index>(N),
-                                   static_cast<Vector::Index>(stencil.cells[i]), -stencil.a[i]);
-        }
-    }
-}
-
-void ColHeatSystem::add_nmpfa_matrix(const Vector& T) const {
-    const std::span<const double> values{T.native().data(), static_cast<std::size_t>(T.size())};
-    FluxStencil stencil;
-    for (const auto& face : grid_->vertical_subfaces) {
-        compute_nmpfa_flux(*grid_, face, lambda_, values, bc_, stencil);
-        for (std::size_t i = 0; i < stencil.size; ++i) {
-            triplets_.emplace_back(static_cast<Vector::Index>(face.left_cell),
-                                   static_cast<Vector::Index>(stencil.cells[i]), stencil.a[i]);
-            triplets_.emplace_back(static_cast<Vector::Index>(face.right_cell),
                                    static_cast<Vector::Index>(stencil.cells[i]), -stencil.a[i]);
         }
     }

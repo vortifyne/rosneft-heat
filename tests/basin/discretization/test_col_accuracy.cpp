@@ -16,7 +16,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <vector>
 
 namespace {
@@ -176,8 +175,7 @@ Metrics error_metrics(const ColGrid& grid, const Vector& T, const ExactTemperatu
 }
 
 double material_interface_outflow(const ColGrid& grid, const std::span<const double> lambda,
-                                  const Vector& T, const HeatBoundaryData& bc,
-                                  const MultipointFluxScheme scheme, const int layer) {
+                                  const Vector& T, const HeatBoundaryData& bc, const int layer) {
     const auto values =
         std::span<const double>(T.native().data(), static_cast<std::size_t>(T.size()));
     FluxStencil stencil;
@@ -188,7 +186,7 @@ double material_interface_outflow(const ColGrid& grid, const std::span<const dou
         if (left_layer == right_layer) {
             continue;
         }
-        compute_internal_flux(grid, face, scheme, lambda, values, bc, stencil);
+        compute_mpfa_flux(grid, face, lambda, bc, stencil);
         const double left_to_right = evaluate_flux(stencil, values);
         if (left_layer == layer) {
             result += left_to_right;
@@ -345,7 +343,7 @@ std::vector<VerificationCase> cases() {
             tilted_contact_case(1000.0)};
 }
 
-Metrics check_case(const VerificationCase& definition, double h, MultipointFluxScheme scheme) {
+Metrics check_case(const VerificationCase& definition, double h) {
     const auto layout = make_column_axis(definition.geometry.x, h);
     const auto grid = make_col_grid(definition.geometry, layout, h);
     std::vector<double> lambda(grid.cells.size()), source(grid.cells.size());
@@ -354,7 +352,6 @@ Metrics check_case(const VerificationCase& definition, double h, MultipointFluxS
         source[cell.index] = definition.source(cell.center(), cell.layer_id);
     }
     ColHeatSystem system(grid, lambda, source, definition.bc);
-    system.set_flux_scheme(scheme);
     Vector initial(static_cast<Vector::Index>(grid.cells.size()));
     initial.set_constant(kBaseTemperature);
     const auto T = solve(system, std::move(initial), definition.characteristic_rate);
@@ -365,7 +362,7 @@ Metrics check_case(const VerificationCase& definition, double h, MultipointFluxS
         rates.surface_outflow - rates.basal_inflow - rates.lateral_inflow - rates.source;
     EXPECT_LT(std::abs(balance) / definition.characteristic_rate, 1.0e-9);
     if (definition.interface_layer) {
-        const double outflow = material_interface_outflow(grid, lambda, T.T, definition.bc, scheme,
+        const double outflow = material_interface_outflow(grid, lambda, T.T, definition.bc,
                                                           *definition.interface_layer);
         const double tolerance = definition.name == "horizontal_contact"
                                      ? 1.0e-8
@@ -375,15 +372,15 @@ Metrics check_case(const VerificationCase& definition, double h, MultipointFluxS
     return error_metrics(grid, T.T, definition.exact, definition.delta_temperature);
 }
 
-class ColAccuracy : public testing::TestWithParam<std::tuple<int, MultipointFluxScheme>> {};
+class ColAccuracy : public testing::TestWithParam<int> {};
 
 TEST_P(ColAccuracy, RefinesToKnownSolutionAndConservesEnergy) {
-    const auto [index, scheme] = GetParam();
+    const int index = GetParam();
     const auto definition = cases()[static_cast<std::size_t>(index)];
     SCOPED_TRACE(std::string(definition.name) +
                  " contrast=" + std::to_string(definition.parameter));
-    const auto coarse = check_case(definition, 0.4, scheme);
-    const auto fine = check_case(definition, 0.2, scheme);
+    const auto coarse = check_case(definition, 0.4);
+    const auto fine = check_case(definition, 0.2);
     if (definition.name == "horizontal_contact") {
         EXPECT_LT(coarse.linf, 1.0e-8);
         EXPECT_LT(fine.linf, 1.0e-8);
@@ -394,21 +391,15 @@ TEST_P(ColAccuracy, RefinesToKnownSolutionAndConservesEnergy) {
 }
 
 std::string accuracy_case_name(const testing::TestParamInfo<ColAccuracy::ParamType>& info) {
-    const auto [index, scheme] = info.param;
+    const int index = info.param;
     const auto definition = cases()[static_cast<std::size_t>(index)];
     return std::string(definition.name) + "_" +
-           std::to_string(static_cast<int>(definition.parameter)) +
-           (scheme == MultipointFluxScheme::linear ? "_MPFA" : "_NMPFA");
+           std::to_string(static_cast<int>(definition.parameter));
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    MpfaAndNmpfa, ColAccuracy,
-    testing::Combine(testing::Range(0, 7),
-                     testing::Values(MultipointFluxScheme::linear,
-                                     MultipointFluxScheme::nonlinear_conservative)),
-    accuracy_case_name);
+INSTANTIATE_TEST_SUITE_P(Mpfa, ColAccuracy, testing::Range(0, 7), accuracy_case_name);
 
-double steady_spatial_error(std::size_t nx, std::size_t nz, MultipointFluxScheme scheme) {
+double steady_spatial_error(std::size_t nx, std::size_t nz) {
     constexpr double width = 4.0;
     constexpr double depth = 2.0;
     constexpr double lambda = 2.0;
@@ -429,7 +420,6 @@ double steady_spatial_error(std::size_t nx, std::size_t nz, MultipointFluxScheme
     const HeatBoundaryData bc{.T_surf = [](Point2D) { return kBaseTemperature; },
                               .q_basal = [](Point2D) { return 0.0; }};
     ColHeatSystem system(grid, coefficients, source, bc);
-    system.set_flux_scheme(scheme);
     Vector T(static_cast<Vector::Index>(grid.cells.size()));
     T.set_constant(kBaseTemperature);
     NonlinearSolver solver;
@@ -445,23 +435,17 @@ double steady_spatial_error(std::size_t nx, std::size_t nz, MultipointFluxScheme
 }
 
 TEST(ColAccuracy, HasSecondOrderSpatialConvergence) {
-    for (auto scheme :
-         {MultipointFluxScheme::linear, MultipointFluxScheme::nonlinear_conservative}) {
-        SCOPED_TRACE(static_cast<int>(scheme));
-        const double coarse = steady_spatial_error(16, 8, scheme);
-        const double medium = steady_spatial_error(32, 16, scheme);
-        const double fine = steady_spatial_error(64, 32, scheme);
-        const double finer = steady_spatial_error(128, 64, scheme);
-        const std::string prefix = scheme == MultipointFluxScheme::linear ? "linear" : "nmpfa";
-        testing::Test::RecordProperty(prefix + "_coarse_error", std::to_string(coarse));
-        testing::Test::RecordProperty(prefix + "_medium_error", std::to_string(medium));
-        testing::Test::RecordProperty(prefix + "_fine_error", std::to_string(fine));
-        testing::Test::RecordProperty(prefix + "_finer_error", std::to_string(finer));
-        // The coarsest NMPFA grid precedes the asymptotic second-order range.
-        EXPECT_GT(coarse, medium);
-        EXPECT_GT(medium / fine, 3.5) << medium << ", " << fine;
-        EXPECT_GT(fine / finer, 3.5) << fine << ", " << finer;
-    }
+    const double coarse = steady_spatial_error(16, 8);
+    const double medium = steady_spatial_error(32, 16);
+    const double fine = steady_spatial_error(64, 32);
+    const double finer = steady_spatial_error(128, 64);
+    testing::Test::RecordProperty("linear_coarse_error", std::to_string(coarse));
+    testing::Test::RecordProperty("linear_medium_error", std::to_string(medium));
+    testing::Test::RecordProperty("linear_fine_error", std::to_string(fine));
+    testing::Test::RecordProperty("linear_finer_error", std::to_string(finer));
+    EXPECT_GT(coarse, medium);
+    EXPECT_GT(medium / fine, 3.5) << medium << ", " << fine;
+    EXPECT_GT(fine / finer, 3.5) << fine << ", " << finer;
 }
 
 } // namespace

@@ -298,7 +298,6 @@ void BasinForwardSolver::advance_temperature_step(std::size_t index, double age_
     }
     boundaries.q_basal = [q](Point2D) { return q; };
     ColHeatSystem system(grid, phi, lithotypes, kBasinFluid, std::move(boundaries));
-    system.set_flux_scheme(settings_.scheme);
     TimeIntegrator integrator;
     integrator.set_linear_solver(settings_.linear_solver);
     integrator.set_preconditioner_reuse(settings_.pc_reuse);
@@ -338,7 +337,6 @@ Vector BasinForwardSolver::solve_initial_temperature(Eigen::MatrixXd* jacobian,
     const auto boundaries =
         bc(cfg, cfg, 0.0, use_parameterized_flux_ ? &parameter_space_ : nullptr, cfg.age_ma);
     ColHeatSystem system(initial_grid_, phi, lithotypes, kBasinFluid, boundaries);
-    system.set_flux_scheme(settings_.scheme);
     NonlinearSolver solver;
     solver.set_linear_solver(settings_.linear_solver);
     const auto result = solver.solve(system, T, settings_.nonlinear, settings_.linear);
@@ -574,7 +572,6 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
             step_bc.q_basal = basal_flux(cfg0, cfg1, std::midpoint(t / duration, theta), flux,
                                          std::midpoint(age, end_age));
             ColHeatSystem system(grid, phi, lithotypes, kBasinFluid, std::move(step_bc));
-            system.set_flux_scheme(settings.scheme);
             step_stats.timings.grid_s += elapsed_seconds(grid_start);
             const TimeIntegrationResult step =
                 advance_bdf1(integrator, system, t_next, dt, end_age, settings);
