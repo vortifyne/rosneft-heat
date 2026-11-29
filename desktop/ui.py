@@ -1,17 +1,16 @@
 """Basin Solver: the three screens in the supplied wireframes."""
 from __future__ import annotations
-import asyncio
 import os
-from collections import OrderedDict
 from pathlib import Path
 import sys
-import threading
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 import pyqtgraph as pg
 import pipeline
 import inverse_pipeline
-from directory_picker import portal_directory
+from background_task import Task
+from folder_picker import FolderPicker
+from viewer_host import ViewerHost
 from profile_view import ProfileButton
 
 BG = '#111111'
@@ -49,28 +48,6 @@ QScrollBar:vertical { background: #111111; width: 10px; }
 QScrollBar::handle:vertical { background: #777777; min-height: 20px; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 '''
-
-
-class Signals(QtCore.QObject):
-    result = QtCore.pyqtSignal(object)
-    error = QtCore.pyqtSignal(object)
-    log = QtCore.pyqtSignal(str)
-
-
-class Task(QtCore.QRunnable):
-    def __init__(self, function):
-        super().__init__()
-        self.signals = Signals()
-        self.function = function
-        self.cancelled = threading.Event()
-
-    def run(self):
-        try:
-            result = self.function(self.signals.log.emit, self.cancelled.is_set)
-        except Exception as error:
-            self.signals.error.emit(error)
-        else:
-            self.signals.result.emit(result)
 
 
 class FolderTree(QtWidgets.QTreeWidget):
@@ -111,96 +88,11 @@ class FolderChoice(QtWidgets.QComboBox):
             self.setCurrentIndex(index)
 
 
-class ViewerHost(QtWidgets.QWidget):
-    cache = OrderedDict()
-    loaded = QtCore.pyqtSignal()
-
-    def __init__(self, log=lambda _: None):
-        super().__init__()
-        self.layout = QtWidgets.QVBoxLayout(self)
-        self.layout.setContentsMargins(0, 0, 0, 0)
-        self.viewer = None
-        self.directory = None
-        self.task = None
-        self.generation = 0
-        self.log = log
-
-    def clear(self):
-        while self.layout.count():
-            widget = self.layout.takeAt(0).widget()
-            if widget:
-                widget.deleteLater()
-        self.viewer = None
-
-    def load(self, directory, preferred=None):
-        directory = Path(directory).resolve()
-        files = []
-        for path in sorted(directory.glob('*.xlsx')):
-            if not path.name.startswith('~$'):
-                stat = path.stat()
-                files.append((path.name, stat.st_size, stat.st_mtime_ns))
-        signature = str(directory), tuple(files)
-        if self.directory == signature and (self.viewer is not None or self.task is not None):
-            return
-        if self.task:
-            self.task.cancelled.set()
-        self.generation += 1
-        generation = self.generation
-        self.directory = signature
-        self.clear()
-        loading = QtWidgets.QLabel('Loading…')
-        loading.setAlignment(QtCore.Qt.AlignCenter)
-        self.layout.addWidget(loading)
-
-        def finish(result):
-            if generation != self.generation:
-                return
-            self.task = None
-            self.clear()
-            try:
-                from organizer_viewer import BasinViewer
-                data, _ = result
-                self.viewer = BasinViewer(directory=directory, loaded=data, parent=self,
-                                          preferred=preferred)
-                self.layout.addWidget(self.viewer)
-                self.cache[signature] = result
-                self.cache.move_to_end(signature)
-                while len(self.cache) > 3 or sum(size for _, size in self.cache.values()) > 256 * 1024**2:
-                    self.cache.popitem(last=False)
-                self.loaded.emit()
-            except Exception as error:
-                failure(error)
-
-        def failure(error):
-            if generation != self.generation:
-                return
-            self.task = None
-            self.clear()
-            text = QtWidgets.QLabel(str(error))
-            text.setWordWrap(True)
-            text.setAlignment(QtCore.Qt.AlignCenter)
-            self.layout.addWidget(text)
-            self.log(str(error))
-
-        if signature in self.cache:
-            finish(self.cache[signature])
-            return
-        def work(emit, cancelled):
-            from viewer_data import load_directory
-            from organizer_viewer import PropData
-            data = load_directory(directory, emit, cancelled, prepare=PropData)
-            return data, sum(prop.nbytes for prop in data[0].values())
-        self.task = Task(work)
-        self.task.signals.result.connect(finish)
-        self.task.signals.error.connect(failure)
-        self.task.signals.log.connect(self.log)
-        QtCore.QThreadPool.globalInstance().start(self.task)
-
-
 class ModePage(QtWidgets.QWidget):
-    def __init__(self, window, inverse=False):
+    result_added = QtCore.pyqtSignal(object, str)
+
+    def __init__(self, inverse=False):
         super().__init__()
-        self.window = window
         self.inverse = inverse
         self.engine = inverse_pipeline if inverse else pipeline
         self.sources = {}
@@ -209,10 +101,11 @@ class ModePage(QtWidgets.QWidget):
         self.runner = None
         self.running = False
         self.task = None
-        self.picker_task = None
+        self.picker = FolderPicker(self)
         self.defaults = self.engine.read_defaults()
         body = QtWidgets.QHBoxLayout(self)
-        body.setContentsMargins(0, 0, 0, 0); body.setSpacing(0)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
         columns = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
         body.addWidget(columns)
         columns.setChildrenCollapsible(False)
@@ -221,9 +114,12 @@ class ModePage(QtWidgets.QWidget):
         sidebar.setMinimumWidth(100)
         sidebar_layout = QtWidgets.QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(12, 10, 8, 10)
-        title = QtWidgets.QLabel('Tree'); title.setObjectName('treeTitle')
+        title = QtWidgets.QLabel('Tree')
+        title.setObjectName('treeTitle')
         sidebar_layout.addWidget(title)
-        self.tree = FolderTree(); self.tree.setHeaderHidden(True); self.tree.setExpandsOnDoubleClick(False)
+        self.tree = FolderTree()
+        self.tree.setHeaderHidden(True)
+        self.tree.setExpandsOnDoubleClick(False)
         self.tree.setIndentation(18)
         self.tree.currentItemChanged.connect(self.select_item)
         sidebar_layout.addWidget(self.tree)
@@ -235,31 +131,44 @@ class ModePage(QtWidgets.QWidget):
         columns.setStretchFactor(1, 1)
         columns.setSizes([220, 880])
         self.tabs = QtWidgets.QTabWidget()
-        self.main = QtWidgets.QWidget(); self.visual = QtWidgets.QWidget()
-        self.tabs.addTab(self.main, 'main'); self.tabs.addTab(self.visual, 'visualize')
+        self.main = QtWidgets.QWidget()
+        self.visual = QtWidgets.QWidget()
+        self.tabs.addTab(self.main, 'main')
+        self.tabs.addTab(self.visual, 'visualize')
         right.addWidget(self.tabs)
+        self._build_main_tab()
+        self._build_visual_tab()
+        right.addWidget(self._build_log_panel())
+        right.setStretchFactor(0, 1)
+        right.setSizes([650, 145])
+
+    def _build_main_tab(self):
         main_layout = QtWidgets.QVBoxLayout(self.main)
-        main_layout.setContentsMargins(18, 4, 18, 14); main_layout.setSpacing(8)
+        main_layout.setContentsMargins(18, 4, 18, 14)
+        main_layout.setSpacing(8)
         keys = [key for key in self.engine.EDITABLE if key not in
                 ('parameterization', 'initial-approximation', 'initial-q')]
         self.table = QtWidgets.QTableWidget(len(keys), 2)
-        self.table.horizontalHeader().hide(); self.table.verticalHeader().hide()
+        self.table.horizontalHeader().hide()
+        self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        self.table.verticalHeader().setDefaultSectionSize(24 if inverse else 30)
+        self.table.verticalHeader().setDefaultSectionSize(24 if self.inverse else 30)
         self.editors = {}
         for row, key in enumerate(keys):
             label = QtWidgets.QTableWidgetItem(key)
             label.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
             self.table.setItem(row, 0, label)
             if key in self.engine.CHOICES:
-                editor = QtWidgets.QComboBox(); editor.addItems(self.engine.CHOICES[key]); editor.setCurrentText(self.defaults[key])
+                editor = QtWidgets.QComboBox()
+                editor.addItems(self.engine.CHOICES[key])
+                editor.setCurrentText(self.defaults[key])
             else:
                 editor = QtWidgets.QLineEdit(self.format_value(self.defaults[key]))
             self.table.setCellWidget(row, 1, editor)
             self.editors[key] = editor
         main_layout.addWidget(self.table, 1)
         fields = QtWidgets.QFormLayout()
-        if inverse:
+        if self.inverse:
             self.ages = ()
             self.age_task = None
             self.flux_source = None
@@ -276,18 +185,24 @@ class ModePage(QtWidgets.QWidget):
         main_layout.addLayout(fields)
         self.pick_button = QtWidgets.QPushButton('Pick a folder with data')
         self.start_button = QtWidgets.QPushButton('Start')
-        self.stop_button = QtWidgets.QPushButton('Stop'); self.stop_button.setEnabled(False)
+        self.stop_button = QtWidgets.QPushButton('Stop')
+        self.stop_button.setEnabled(False)
         self.performance = ProfileButton()
         actions = QtWidgets.QHBoxLayout()
         main_layout.addLayout(actions)
         for button in (self.pick_button, self.start_button, self.stop_button, self.performance):
             actions.addWidget(button)
         self.start_button.setEnabled(False)
-        if inverse:
+        if self.inverse:
             self.update_flux_controls()
         self.pick_button.clicked.connect(self.pick_folder)
+        self.picker.selected.connect(self.add_directory)
+        self.picker.failed.connect(lambda error: self.append_log(str(error)))
+        self.picker.finished.connect(lambda: self.pick_button.setEnabled(not self.running))
         self.start_button.clicked.connect(self.start)
         self.stop_button.clicked.connect(self.stop)
+
+    def _build_visual_tab(self):
         visual_layout = QtWidgets.QVBoxLayout(self.visual)
         visual_layout.setContentsMargins(18, 4, 18, 14)
         self.result_choice = FolderChoice('Load input data or complete a calculation')
@@ -301,24 +216,33 @@ class ModePage(QtWidgets.QWidget):
         visual_layout.addLayout(result_form)
         self.result_choice.currentIndexChanged.connect(self.tab_changed)
         self.tabs.currentChanged.connect(self.tab_changed)
-        visual_frame = QtWidgets.QFrame(); visual_frame.setObjectName('panel')
+        visual_frame = QtWidgets.QFrame()
+        visual_frame.setObjectName('panel')
         visual_layout.addWidget(visual_frame)
-        visual_inner = QtWidgets.QVBoxLayout(visual_frame); visual_inner.setContentsMargins(12, 12, 12, 12)
+        visual_inner = QtWidgets.QVBoxLayout(visual_frame)
+        visual_inner.setContentsMargins(12, 12, 12, 12)
         self.viewer = ViewerHost(self.append_log)
         visual_inner.addWidget(self.viewer, 1)
-        log_frame = QtWidgets.QFrame(); log_frame.setObjectName('logPanel')
-        log_layout = QtWidgets.QHBoxLayout(log_frame); log_layout.setContentsMargins(10, 8, 8, 8)
-        log_title = QtWidgets.QLabel('LOG:'); log_title.setObjectName('logTitle'); log_title.setAlignment(QtCore.Qt.AlignTop)
+
+    def _build_log_panel(self):
+        log_frame = QtWidgets.QFrame()
+        log_frame.setObjectName('logPanel')
+        log_layout = QtWidgets.QHBoxLayout(log_frame)
+        log_layout.setContentsMargins(10, 8, 8, 8)
+        log_title = QtWidgets.QLabel('LOG:')
+        log_title.setObjectName('logTitle')
+        log_title.setAlignment(QtCore.Qt.AlignTop)
         log_layout.addWidget(log_title)
-        self.log = QtWidgets.QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(5000)
+        self.log = QtWidgets.QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(5000)
         self.pending_log = []
         self.log_timer = QtCore.QTimer(self)
         self.log_timer.setSingleShot(True)
         self.log_timer.timeout.connect(self.flush_log)
-        self.log.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap); log_layout.addWidget(self.log, 1)
-        right.addWidget(log_frame)
-        right.setStretchFactor(0, 1)
-        right.setSizes([650, 145])
+        self.log.setLineWrapMode(QtWidgets.QPlainTextEdit.NoWrap)
+        log_layout.addWidget(self.log, 1)
+        return log_frame
 
     @staticmethod
     def format_value(value):
@@ -361,7 +285,8 @@ class ModePage(QtWidgets.QWidget):
                                         f'Folder already in the tree: {directory.name}', anchor)
             return
         if not directory.is_dir():
-            self.append_log(f'Folder does not exist: {directory}'); return
+            self.append_log(f'Folder does not exist: {directory}')
+            return
         root = QtWidgets.QTreeWidgetItem([directory.name])
         root.setData(0, QtCore.Qt.UserRole, str(directory))
         root.setToolTip(0, str(directory))
@@ -376,7 +301,9 @@ class ModePage(QtWidgets.QWidget):
                 names.append('Heat_Flow_Basal.xlsx')
         for name in names:
             if (directory / name).is_file():
-                child = QtWidgets.QTreeWidgetItem([name]); child.setToolTip(0, str(directory/name)); root.addChild(child)
+                child = QtWidgets.QTreeWidgetItem([name])
+                child.setToolTip(0, str(directory/name))
+                root.addChild(child)
         self.source_choice.add_folder(directory)
         self.result_choice.add_folder(directory, f'Input preview · {directory.name}', select=False)
         self.append_log(f'Loaded folder: {directory}')
@@ -394,7 +321,7 @@ class ModePage(QtWidgets.QWidget):
         if self.inverse:
             if self.flux_source != self.active:
                 if self.age_task:
-                    self.age_task.cancelled.set()
+                    self.age_task.cancel()
                 self.flux_source = self.active
                 self.age_task = None
                 self.ages = ()
@@ -430,9 +357,7 @@ class ModePage(QtWidgets.QWidget):
                 self.age_task = None
                 self.append_log(str(error))
                 self.update_flux_controls()
-        task.signals.result.connect(done)
-        task.signals.error.connect(failed)
-        QtCore.QThreadPool.globalInstance().start(task)
+        task.start(done, failed)
 
     def open_flux_editor(self):
         from flux_editor import FluxDialog
@@ -463,26 +388,19 @@ class ModePage(QtWidgets.QWidget):
         self.latest_results[self.active] = result
         self.performance.select(result)
         self.result_choice.add_folder(result)
-        self.window.record_result(result, 'Inverse' if self.inverse else 'Forward')
+        self.result_added.emit(result, 'Inverse' if self.inverse else 'Forward')
 
     def pick_folder(self):
-        if self.picker_task or self.running:
+        if self.running or self.picker.active:
             return
         self.pick_button.setEnabled(False)
-        parent = f'x11:{int(self.window.winId()):x}'
-        current = str(self.active or Path.home())
-        self.picker_task = Task(lambda _emit, cancelled: asyncio.run(portal_directory(parent, 'Pick a folder with data', current, cancelled)))
-        def done(path):
-            self.picker_task = None
-            self.pick_button.setEnabled(not self.running)
-            if path:
-                self.add_directory(path)
-        def failed(error):
-            done(None)
-            self.append_log(str(error))
-        self.picker_task.signals.result.connect(done)
-        self.picker_task.signals.error.connect(failed)
-        QtCore.QThreadPool.globalInstance().start(self.picker_task)
+        self.picker.open('Pick a folder with data', self.active or Path.home())
+
+    def cancel_background_work(self):
+        self.picker.cancel()
+        self.viewer.cancel()
+        if self.inverse and self.age_task:
+            self.age_task.cancel()
 
     def tab_changed(self, *_):
         directory = self.result_choice.currentData()
@@ -492,8 +410,10 @@ class ModePage(QtWidgets.QWidget):
 
     def set_running(self, running):
         self.running = running
-        self.table.setEnabled(not running); self.tree.setEnabled(not running)
-        self.pick_button.setEnabled(not running); self.start_button.setEnabled(not running)
+        self.table.setEnabled(not running)
+        self.tree.setEnabled(not running)
+        self.pick_button.setEnabled(not running)
+        self.start_button.setEnabled(not running)
         self.source_choice.setEnabled(not running and self.source_choice.count() > 0)
         self.run_name.setEnabled(not running)
         self.stop_button.setEnabled(running)
@@ -509,7 +429,8 @@ class ModePage(QtWidgets.QWidget):
             options = self.engine.validate_options(self.values())
             extra = {'knots': self.initial_knots()} if self.inverse else {}
         except Exception as error:
-            self.append_log(str(error)); return
+            self.append_log(str(error))
+            return
         source = self.active
         run_name = self.run_name.text().strip() or None
         output = source.parent / 'results' / source.name
@@ -520,15 +441,15 @@ class ModePage(QtWidgets.QWidget):
         self.append_log(f'Starting {source.name}')
         self.task = Task(lambda emit, _: self._run(source, output, options, run_name, emit, extra))
         def complete(result):
-            self.set_running(False); self.task = None
+            self.set_running(False)
+            self.task = None
             self.add_result(result)
             self.append_log(f'Result: {result}')
         def failed(error):
-            self.set_running(False); self.task = None
+            self.set_running(False)
+            self.task = None
             self.append_log('Stopped' if isinstance(error, pipeline.Cancelled) else f'ERROR: {error}')
-        self.task.signals.result.connect(complete); self.task.signals.error.connect(failed)
-        self.task.signals.log.connect(self.append_log)
-        QtCore.QThreadPool.globalInstance().start(self.task)
+        self.task.start(complete, failed, self.append_log)
 
     def _run(self, source, output, options, run_name, emit, extra):
         self.runner.emit = emit
@@ -536,14 +457,18 @@ class ModePage(QtWidgets.QWidget):
 
     def stop(self):
         if self.running and self.stop_button.isEnabled():
-            self.append_log('Stopping…'); self.stop_button.setEnabled(False); self.runner.cancel()
+            self.append_log('Stopping…')
+            self.stop_button.setEnabled(False)
+            self.runner.cancel()
 
 
 class StandalonePage(QtWidgets.QWidget):
-    def __init__(self, window):
+    def __init__(self):
         super().__init__()
-        self.window = window; self.task = None
-        layout = QtWidgets.QVBoxLayout(self); layout.setContentsMargins(18, 28, 18, 18); layout.setSpacing(24)
+        self.picker = FolderPicker(self)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(18, 28, 18, 18)
+        layout.setSpacing(24)
         self.choice = FolderChoice('Choose a folder or complete a calculation')
         form = QtWidgets.QFormLayout()
         self.performance = ProfileButton()
@@ -554,57 +479,76 @@ class StandalonePage(QtWidgets.QWidget):
         self.choice.currentIndexChanged.connect(lambda _: self.performance.select(self.choice.currentData()))
         layout.addLayout(form)
         self.choice.currentIndexChanged.connect(self.load_selected)
-        frame = QtWidgets.QFrame(); frame.setObjectName('panel')
-        inner = QtWidgets.QVBoxLayout(frame); inner.setContentsMargins(12, 12, 12, 12)
-        self.viewer = ViewerHost(); inner.addWidget(self.viewer)
+        frame = QtWidgets.QFrame()
+        frame.setObjectName('panel')
+        inner = QtWidgets.QVBoxLayout(frame)
+        inner.setContentsMargins(12, 12, 12, 12)
+        self.viewer = ViewerHost()
+        inner.addWidget(self.viewer)
         layout.addWidget(frame, 1)
-        self.button = QtWidgets.QPushButton('Choose a folder\nwith data'); self.button.setFixedSize(170, 52)
-        self.button.clicked.connect(self.pick_folder); layout.addWidget(self.button, 0, QtCore.Qt.AlignLeft)
+        self.button = QtWidgets.QPushButton('Choose a folder\nwith data')
+        self.button.setFixedSize(170, 52)
+        self.picker.selected.connect(self.folder_selected)
+        self.picker.failed.connect(self.viewer.show_error)
+        self.picker.finished.connect(lambda: self.button.setEnabled(True))
+        self.button.clicked.connect(self.pick_folder)
+        layout.addWidget(self.button, 0, QtCore.Qt.AlignLeft)
 
     def load_selected(self):
         if self.isVisible() and self.choice.currentData():
             self.viewer.load(self.choice.currentData())
 
     def pick_folder(self):
-        if self.task:
+        if self.picker.active:
             return
         self.button.setEnabled(False)
-        parent = f'x11:{int(self.window.winId()):x}'
-        self.task = Task(lambda _emit, cancelled: asyncio.run(portal_directory(parent, 'Choose a folder with data', str(Path.home()), cancelled)))
-        def done(path):
-            self.task = None
-            self.button.setEnabled(True)
-            if path:
-                self.choice.add_folder(Path(path).resolve())
-                self.load_selected()
-        def failed(error):
-            done(None)
-            self.viewer.clear()
-            self.viewer.layout.addWidget(QtWidgets.QLabel(str(error)))
-        self.task.signals.result.connect(done)
-        self.task.signals.error.connect(failed)
-        QtCore.QThreadPool.globalInstance().start(self.task)
+        self.picker.open('Choose a folder with data', Path.home())
+
+    def add_result(self, path, label, *, select=True):
+        self.choice.add_folder(path, label, select=select)
+
+    def folder_selected(self, path):
+        self.choice.add_folder(Path(path).resolve())
+        self.load_selected()
+
+    def cancel_background_work(self):
+        self.picker.cancel()
+        self.viewer.cancel()
 
 
 class TitleBar(QtWidgets.QFrame):
     def __init__(self, window):
-        super().__init__(); self.setObjectName('title'); self.window = window; self.drag = None
+        super().__init__()
+        self.setObjectName('title')
+        self.window = window
+        self.drag = None
         self.setFixedHeight(43)
-        layout = QtWidgets.QHBoxLayout(self); layout.setContentsMargins(12, 0, 10, 0)
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(12, 0, 10, 0)
         self.back = QtWidgets.QPushButton('←  Main menu')
         back_policy = self.back.sizePolicy()
         back_policy.setRetainSizeWhenHidden(True)
         self.back.setSizePolicy(back_policy)
         self.back.clicked.connect(window.show_home)
-        layout.addWidget(self.back); self.back.hide(); layout.addStretch()
-        self.brand = QtWidgets.QLabel('Basin Solver'); self.brand.setObjectName('brand'); layout.addWidget(self.brand)
+        layout.addWidget(self.back)
+        self.back.hide()
+        layout.addStretch()
+        self.brand = QtWidgets.QLabel('Basin Solver')
+        self.brand.setObjectName('brand')
+        layout.addWidget(self.brand)
         layout.addStretch()
         for label, action in [('−',window.showMinimized),('□',self.maximize),('×',window.close)]:
-            button = QtWidgets.QPushButton(label); button.setObjectName('windowControl'); button.setFixedSize(28, 30)
-            button.clicked.connect(action); layout.addWidget(button)
+            button = QtWidgets.QPushButton(label)
+            button.setObjectName('windowControl')
+            button.setFixedSize(28, 30)
+            button.clicked.connect(action)
+            layout.addWidget(button)
 
     def maximize(self):
-        self.window.showNormal() if self.window.isMaximized() else self.window.showMaximized()
+        if self.window.isMaximized():
+            self.window.showNormal()
+        else:
+            self.window.showMaximized()
 
     def mousePressEvent(self, event):
         if event.button() == QtCore.Qt.LeftButton:
@@ -660,23 +604,37 @@ class Window(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.setObjectName('window')
-        self.setWindowTitle('Basin Solver'); self.setWindowFlags(QtCore.Qt.Window | QtCore.Qt.FramelessWindowHint)
+        self.setWindowTitle('Basin Solver')
+        self.setWindowFlags(QtCore.Qt.Window | QtCore.Qt.FramelessWindowHint)
         self.setAttribute(QtCore.Qt.WA_TranslucentBackground)
-        self.resize(600, 600); self.setMinimumSize(540, 540)
+        self.resize(600, 600)
+        self.setMinimumSize(540, 540)
         self.pages = {}
         self.results = {}
-        outside = QtWidgets.QVBoxLayout(self); outside.setContentsMargins(0, 0, 0, 0)
-        self.shell = QtWidgets.QFrame(); self.shell.setObjectName('shell'); outside.addWidget(self.shell)
-        inside = QtWidgets.QVBoxLayout(self.shell); inside.setContentsMargins(1, 1, 1, 1); inside.setSpacing(0)
+        outside = QtWidgets.QVBoxLayout(self)
+        outside.setContentsMargins(0, 0, 0, 0)
+        self.shell = QtWidgets.QFrame()
+        self.shell.setObjectName('shell')
+        outside.addWidget(self.shell)
+        inside = QtWidgets.QVBoxLayout(self.shell)
+        inside.setContentsMargins(1, 1, 1, 1)
+        inside.setSpacing(0)
         self.title_bar = TitleBar(self)
         inside.addWidget(self.title_bar)
-        self.stack = QtWidgets.QStackedWidget(); inside.addWidget(self.stack, 1)
-        self.home = QtWidgets.QWidget(); home_layout = QtWidgets.QVBoxLayout(self.home)
-        home_layout.setContentsMargins(96, 63, 96, 55); home_layout.setSpacing(58)
+        self.stack = QtWidgets.QStackedWidget()
+        inside.addWidget(self.stack, 1)
+        self.home = QtWidgets.QWidget()
+        home_layout = QtWidgets.QVBoxLayout(self.home)
+        home_layout.setContentsMargins(96, 63, 96, 55)
+        home_layout.setSpacing(58)
         for mode, text in MODE_NAMES.items():
-            button = QtWidgets.QPushButton(text); button.setObjectName('homeAction'); button.setFixedHeight(72)
-            button.clicked.connect(lambda _=False, mode=mode:self.open_page(mode)); home_layout.addWidget(button)
-        home_layout.addStretch(); self.stack.addWidget(self.home)
+            button = QtWidgets.QPushButton(text)
+            button.setObjectName('homeAction')
+            button.setFixedHeight(72)
+            button.clicked.connect(lambda _=False, mode=mode:self.open_page(mode))
+            home_layout.addWidget(button)
+        home_layout.addStretch()
+        self.stack.addWidget(self.home)
         qt = QtCore.Qt
         self.mask_timer = QtCore.QTimer(self)
         self.mask_timer.setSingleShot(True)
@@ -742,7 +700,7 @@ class Window(QtWidgets.QWidget):
         label = f'{mode} · {path.name}'
         self.results[path] = label
         if 'viewer' in self.pages:
-            self.pages['viewer'].choice.add_folder(path, label, select=False)
+            self.pages['viewer'].add_result(path, label, select=False)
 
     def set_heading(self, text, back):
         self.title_bar.brand.setText(text)
@@ -751,14 +709,21 @@ class Window(QtWidgets.QWidget):
 
     def open_page(self, mode):
         if mode not in self.pages:
-            self.pages[mode] = StandalonePage(self) if mode == 'viewer' else ModePage(self, inverse=mode=='inverse')
+            if mode == 'viewer':
+                page = StandalonePage()
+            else:
+                page = ModePage(inverse=mode == 'inverse')
+                page.result_added.connect(self.record_result)
+            self.pages[mode] = page
             self.stack.addWidget(self.pages[mode])
             if mode == 'viewer':
                 for path, label in self.results.items():
-                    self.pages[mode].choice.add_folder(path, label)
-        self.setMinimumSize(850, 680) if mode != 'viewer' else self.setMinimumSize(680, 680)
+                    self.pages[mode].add_result(path, label)
+        viewing = mode == 'viewer'
+        self.setMinimumSize(680 if viewing else 850, 680)
         if not (self.isMaximized() or self.isFullScreen()):
-            self.resize(1100, 840) if mode != 'viewer' else self.resize(800, 900)
+            size = (800, 900) if viewing else (1100, 840)
+            self.resize(*size)
         self.set_heading(MODE_NAMES[mode], True)
         self.stack.setCurrentWidget(self.pages[mode])
         if mode == 'viewer':
@@ -766,25 +731,21 @@ class Window(QtWidgets.QWidget):
 
     def show_home(self):
         self.set_heading('Basin Solver', False)
-        self.stack.setCurrentWidget(self.home); self.setMinimumSize(540, 540)
+        self.stack.setCurrentWidget(self.home)
+        self.setMinimumSize(540, 540)
         if not (self.isMaximized() or self.isFullScreen()):
             self.resize(600, 600)
 
     def closeEvent(self, event):
-        if any(isinstance(page, ModePage) and page.running for page in self.pages.values()):
+        running_pages = [page for page in self.pages.values() if isinstance(page, ModePage) and page.running]
+        if running_pages:
             event.ignore()
-            for page in self.pages.values():
-                if isinstance(page, ModePage):
-                    page.stop()
+            for page in running_pages:
+                page.stop()
             QtCore.QTimer.singleShot(100, self.close)
             return
         for page in self.pages.values():
-            picker = page.picker_task if isinstance(page, ModePage) else page.task
-            if picker:
-                picker.cancelled.set()
-            viewer = page.viewer
-            if viewer.task:
-                viewer.task.cancelled.set()
+            page.cancel_background_work()
         event.accept()
 
 
@@ -792,11 +753,16 @@ def run_gui():
     QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_EnableHighDpiScaling, True)
     QtWidgets.QApplication.setAttribute(QtCore.Qt.AA_UseHighDpiPixmaps, True)
     app = QtWidgets.QApplication(sys.argv)
-    app.setApplicationName('Basin Solver'); app.setDesktopFileName('basin-solver')
-    app.setStyle('Fusion'); app.setStyleSheet(STYLE)
-    palette=app.palette(); palette.setColor(QtGui.QPalette.Highlight, QtGui.QColor('#292929'))
-    palette.setColor(QtGui.QPalette.HighlightedText, QtGui.QColor('#dddddd')); app.setPalette(palette)
-    window = Window(); window.show()
+    app.setApplicationName('Basin Solver')
+    app.setDesktopFileName('basin-solver')
+    app.setStyle('Fusion')
+    app.setStyleSheet(STYLE)
+    palette=app.palette()
+    palette.setColor(QtGui.QPalette.Highlight, QtGui.QColor('#292929'))
+    palette.setColor(QtGui.QPalette.HighlightedText, QtGui.QColor('#dddddd'))
+    app.setPalette(palette)
+    window = Window()
+    window.show()
     if '--ui-test' in sys.argv:
         import ui_check
         ui_check.attach(window, sys.argv[sys.argv.index('--ui-test')+1:])

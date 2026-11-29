@@ -68,7 +68,7 @@ def attach(window, arguments):
                     QtCore.QTimer.singleShot(800,page[0].stop_button.click)
                     phase[0]='forward-stop'
             elif state=='portal':
-                if page[0].picker_task is not None:return
+                if page[0].picker.active:return
                 assert page[0].active == forward_data.resolve()
                 report['native_portal_checked']=True
                 page[0].start_button.click();assert page[0].running
