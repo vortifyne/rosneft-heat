@@ -1,12 +1,10 @@
 #pragma once
 
-#include "numerics/time/time_scheme.hpp"
+#include "numerics/nonlinear/nonlinear_solver.hpp"
+#include "numerics/time/semi_discrete_system.hpp"
 
-class BDF1 final : public TimeScheme {
-public:
-    std::size_t required_snapshot_count() const noexcept override;
-
-    std::unique_ptr<NonlinearSystem> make_nonlinear_system(const SemiDiscreteSystem& system,
-                                                           const TimeHistory& history,
-                                                           double t_next) const override;
-};
+// On success, T is replaced with the temperature at the end of the step.
+[[nodiscard]] NonlinearSolveResult advance_bdf1(const SemiDiscreteSystem& system, double dt,
+                                                Eigen::VectorXd& T, NonlinearSolver& solver,
+                                                const NonlinearSolveRequest& nonlinear,
+                                                const LinearSolveRequest& linear);

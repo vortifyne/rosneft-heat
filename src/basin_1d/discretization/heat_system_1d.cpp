@@ -36,7 +36,7 @@ void HeatSystem1D::assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& 
     assemble_balance(T, nullptr, r);
 }
 
-void HeatSystem1D::assemble_residual(double, const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
+void HeatSystem1D::assemble_residual(const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
                                      Eigen::VectorXd& r) const {
     if (dT_dt.size() != T.size())
         throw std::invalid_argument("Invalid 1D temperature derivative size");
@@ -76,16 +76,11 @@ void HeatSystem1D::assemble_bands(const Eigen::VectorXd& T, double alpha,
     }
 }
 
-void HeatSystem1D::assemble_picard_matrix(const Eigen::VectorXd& T, Matrix& A) const {
-    assemble_bands(T, 0., std::get<TridiagonalMatrix>(A));
+void HeatSystem1D::assemble_matrix(const Eigen::VectorXd& T, Matrix& A) const {
+    assemble_matrix(T, 0., A);
 }
-void HeatSystem1D::assemble_newton_matrix(const Eigen::VectorXd&, Matrix&) const {
-    throw std::invalid_argument("1D heat system supports Picard only");
-}
-void HeatSystem1D::assemble_matrix(NonlinearMethod method, double, const Eigen::VectorXd& T,
-                                   const Eigen::VectorXd&, double alpha, Matrix& A) const {
-    if (method != NonlinearMethod::picard)
-        throw std::invalid_argument("1D heat system supports Picard only");
+
+void HeatSystem1D::assemble_matrix(const Eigen::VectorXd& T, double alpha, Matrix& A) const {
     assemble_bands(T, alpha, std::get<TridiagonalMatrix>(A));
 }
 

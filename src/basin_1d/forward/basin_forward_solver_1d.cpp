@@ -4,7 +4,7 @@
 #include "basin/mesh/vertical_grid.hpp"
 #include "basin_1d/discretization/heat_system_1d.hpp"
 #include "numerics/linear/tdma_linear_solver.hpp"
-#include "numerics/time/time_integrator.hpp"
+#include "numerics/time/bdf1.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -90,9 +90,8 @@ BasinForwardSolver1D::BasinForwardSolver1D(const BasinInput& input, double x,
                                            BasinForwardSettings settings)
     : section_(make_basin_section_1d(input.configs(), x, settings.dz, settings.dz_min)),
       settings_(settings), easy_ro_(input.easy_ro()) {
-    if (!std::isfinite(settings.dt_ma) || settings.dt_ma <= 0 ||
-        settings.nonlinear.method != NonlinearMethod::picard)
-        throw std::invalid_argument("1D basin requires a positive timestep and Picard iterations");
+    if (!std::isfinite(settings.dt_ma) || settings.dt_ma <= 0)
+        throw std::invalid_argument("1D basin requires a positive timestep");
     const auto& cfg = section_.configs;
     std::unordered_map<int, std::pair<double, double>> birth;
     const auto elapsed = [&](double age) { return (cfg.front().age_ma - age) * kSecondsPerMa; };
@@ -171,8 +170,8 @@ Eigen::VectorXd BasinForwardSolver1D::solve_at_wells(std::span<const BasinObserv
     const auto flux = [&](double age) {
         return jacobian ? space.at(age, eta, dq) : history.at(age);
     };
-    TimeIntegrator integrator;
-    integrator.set_linear_solver({.method = LinearMethod::tdma});
+    NonlinearSolver temperature_solver;
+    temperature_solver.set_linear_solver({.method = LinearMethod::tdma});
     Fields state;
     for (std::size_t index = 0; index < stages_.size(); ++index) {
         const auto& stage = stages_[index];
@@ -203,8 +202,7 @@ Eigen::VectorXd BasinForwardSolver1D::solve_at_wells(std::span<const BasinObserv
         if (index == 0) {
             state.T.resize(rocks.size());
             state.T.setConstant(stage.surface0);
-            if (!integrator.nonlinear_solver()
-                     .solve(initial, state.T, settings_.nonlinear, settings_.linear)
+            if (!temperature_solver.solve(initial, state.T, settings_.nonlinear, settings_.linear)
                      .converged())
                 throw std::runtime_error("Stationary 1D basin solve failed");
             if (jacobian)
@@ -232,7 +230,6 @@ Eigen::VectorXd BasinForwardSolver1D::solve_at_wells(std::span<const BasinObserv
         const double duration = (stage.age0 - stage.age1) * kSecondsPerMa;
         const double epoch_start = (stages_.front().age0 - stage.age0) * kSecondsPerMa;
         double t = 0., age = stage.age0;
-        integrator.set_initial_solution(t, state.T);
         auto knot = std::upper_bound(knots.begin(), knots.end(), age, std::greater<>{});
         while (t < duration) {
             const bool interior = knot != knots.end() && *knot > stage.age1;
@@ -244,11 +241,10 @@ Eigen::VectorXd BasinForwardSolver1D::solve_at_wells(std::span<const BasinObserv
             const double dt = next - t;
             z = stage.mesh.faces_at(theta);
             auto system = system_at(theta, flux(std::midpoint(age, end_age)));
-            integrator.set_timestep(dt);
-            if (!integrator.advance_to(system, next, settings_.nonlinear, settings_.linear)
-                     .completed())
+            if (!advance_bdf1(system, dt, state.T, temperature_solver, settings_.nonlinear,
+                              settings_.linear)
+                     .converged())
                 throw std::runtime_error("1D basin solve failed at age " + std::to_string(end_age));
-            state.T = integrator.current_snapshot().u;
             if (jacobian)
                 solve_sensitivities(system, 1. / dt);
             q = flux(end_age);

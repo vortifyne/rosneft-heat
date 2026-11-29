@@ -34,10 +34,6 @@ ColHeatSystem::ColHeatSystem(const ColGrid& grid, std::span<const double> phi,
     prepare_faces();
 }
 
-void ColHeatSystem::assemble_newton_matrix(const Eigen::VectorXd&, Matrix&) const {
-    throw std::invalid_argument("Column-grid heat system currently supports Picard only");
-}
-
 void ColHeatSystem::interpolate_horizontal_temperature(const Eigen::VectorXd& T,
                                                        const HeatBoundaryData& boundaries,
                                                        std::span<double> node_T) const {
@@ -116,8 +112,8 @@ void ColHeatSystem::assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd&
     }
 }
 
-void ColHeatSystem::assemble_residual(double, const Eigen::VectorXd& T,
-                                      const Eigen::VectorXd& dT_dt, Eigen::VectorXd& r) const {
+void ColHeatSystem::assemble_residual(const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
+                                      Eigen::VectorXd& r) const {
     if (dT_dt.size() != size()) {
         throw std::invalid_argument("Column-grid temperature derivative size does not match");
     }
@@ -129,18 +125,9 @@ void ColHeatSystem::assemble_matrix(const Eigen::VectorXd& T, Matrix& M) const {
     assemble_matrix(T, 0.0, M);
 }
 
-void ColHeatSystem::assemble_matrix(NonlinearMethod method, double, const Eigen::VectorXd& T,
-                                    const Eigen::VectorXd& dT_dt, double alpha, Matrix& M) const {
-    if (method != NonlinearMethod::picard) {
-        throw std::invalid_argument("Column-grid heat system currently supports Picard only");
-    }
-    if (dT_dt.size() != size() || !std::isfinite(alpha) || alpha < 0.0) {
-        throw std::invalid_argument("Invalid column-grid derivative or BDF shift");
-    }
-    assemble_matrix(T, alpha, M);
-}
-
 void ColHeatSystem::assemble_matrix(const Eigen::VectorXd& T, double alpha, Matrix& M) const {
+    if (!std::isfinite(alpha) || alpha < 0.0)
+        throw std::invalid_argument("Invalid column-grid matrix shift");
     if (auto* csr = std::get_if<CsrMatrix>(&M))
         assemble_sparse_matrix(T, alpha, *csr);
     else if (auto* csc = std::get_if<CscMatrix>(&M))

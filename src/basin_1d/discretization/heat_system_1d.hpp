@@ -13,10 +13,9 @@ public:
                  double surface_temperature, double basal_flux);
 
     void assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& r) const override;
-    void assemble_residual(double t, const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
+    void assemble_residual(const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
                            Eigen::VectorXd& r) const override;
-    void assemble_matrix(NonlinearMethod method, double t, const Eigen::VectorXd& T,
-                         const Eigen::VectorXd& dT_dt, double alpha, Matrix& A) const override;
+    void assemble_matrix(const Eigen::VectorXd& T, double alpha, Matrix& A) const override;
 
     Eigen::MatrixXd assemble_ddm(const Eigen::VectorXd& T, double alpha,
                                  const Eigen::MatrixXd& previous, const Eigen::VectorXd& dq,
@@ -25,9 +24,9 @@ public:
                                       const Eigen::MatrixXd& S, const Eigen::VectorXd& dq,
                                       Eigen::MatrixXd* face_S) const;
 
+    void assemble_matrix(const Eigen::VectorXd& T, Matrix& A) const override;
+
 private:
-    void assemble_picard_matrix(const Eigen::VectorXd& T, Matrix& A) const override;
-    void assemble_newton_matrix(const Eigen::VectorXd&, Matrix&) const override;
     void update_coefficients(const Eigen::VectorXd& T) const;
     void assemble_balance(const Eigen::VectorXd& T, const Eigen::VectorXd* dT_dt,
                           Eigen::VectorXd& r) const;

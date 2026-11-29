@@ -40,7 +40,6 @@ add_library(heat_numerics STATIC
   src/numerics/linear/petsc_preconditioner.cpp
   src/numerics/nonlinear/nonlinear_solver.cpp
   src/numerics/time/bdf1.cpp
-  src/numerics/time/time_integrator.cpp
 )
 heat_configure_target(heat_numerics)
 target_link_libraries(heat_numerics

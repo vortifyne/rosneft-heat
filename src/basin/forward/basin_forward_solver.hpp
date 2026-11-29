@@ -47,12 +47,6 @@ public:
     [[nodiscard]] const ColGrid& epoch_initial_grid(std::size_t epoch) const {
         return epochs_.at(epoch).initial_grid;
     }
-    // One BDF1 step within an epoch and flux interval. T and the optional cell Jacobian are in/out.
-    void advance_temperature_step(std::size_t epoch, double age_begin_ma, double age_end_ma,
-                                  const Eigen::VectorXd& eta, Eigen::VectorXd& T,
-                                  Eigen::MatrixXd* jacobian = nullptr,
-                                  Eigen::MatrixXd* face_jacobian = nullptr) const;
-
     [[nodiscard]] BasinForwardResult solve(const BasinObserver& observe = {}) const;
     // Optional Jacobian of the sampled T and Ro with respect to normalized flux parameters.
     [[nodiscard]] Eigen::VectorXd solve_at_wells(std::span<const BasinWellSample> samples,

@@ -9,7 +9,7 @@
 #include "basin/physics/easy_ro.hpp"
 #include "basin/physics/thermal_properties.hpp"
 #include "numerics/linear/umfpack_linear_solver.hpp"
-#include "numerics/time/time_integrator.hpp"
+#include "numerics/time/bdf1.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -148,26 +148,6 @@ void observe_state(const ColGrid& grid, const Eigen::VectorXd& T, std::span<cons
     timings.output_s += elapsed_seconds(start);
 }
 
-TimeIntegrationResult advance_bdf1(TimeIntegrator& integrator, const ColHeatSystem& system,
-                                   double t_next, double dt, double end_age,
-                                   const BasinForwardSettings& settings) {
-    integrator.set_timestep(dt);
-    const auto step = integrator.advance_to(system, t_next, settings.nonlinear, settings.linear);
-    if (!step.completed()) {
-        throw std::runtime_error(
-            "basin nonlinear solve failed at age " + std::to_string(end_age) +
-            ": nonlinear_status=" +
-            std::to_string(
-                step.last_nonlinear_status ? static_cast<int>(*step.last_nonlinear_status) : -1) +
-            " linear_status=" +
-            std::to_string(step.last_linear_status ? static_cast<int>(*step.last_linear_status)
-                                                   : -1) +
-            " nonlinear_iterations=" + std::to_string(step.nonlinear_iterations) +
-            " residual=" + std::to_string(step.last_r_norm));
-    }
-    return step;
-}
-
 Eigen::MatrixXd advance_cell_sensitivities(const ColHeatSystem& system, const Eigen::VectorXd& T,
                                            double dt, const Eigen::MatrixXd& previous,
                                            const Eigen::VectorXd& dq) {
@@ -190,9 +170,8 @@ BasinForwardSolver::BasinForwardSolver(BasinInput input, BasinForwardSettings op
       parameter_space_(epoch_flux_space(input_.configs())) {
     const auto configs = input_.configs();
     const auto& settings = settings_;
-    if (settings.nonlinear.method != NonlinearMethod::picard || configs.size() < 2 ||
-        !(settings.dx > 0.0) || !(settings.dz > 0.0) || !(settings.dz_min > 0.0) ||
-        !(settings.dt_ma > 0.0) || !(settings.nonlinear.rtol > 0.0) ||
+    if (configs.size() < 2 || !(settings.dx > 0.0) || !(settings.dz > 0.0) ||
+        !(settings.dz_min > 0.0) || !(settings.dt_ma > 0.0) || !(settings.nonlinear.rtol > 0.0) ||
         !(settings.nonlinear.rtol < 1.0)) {
         throw std::invalid_argument("Invalid basin configurations or settings");
     }
@@ -254,63 +233,6 @@ BasinForwardSolver::EpochData::materials(const BasinInput& input) const {
     for (std::size_t i = 0; i < result.size(); ++i)
         result[i] = &input.lithotype(lithotypes[i]);
     return result;
-}
-
-void BasinForwardSolver::advance_temperature_step(std::size_t index, double age_begin_ma,
-                                                  double age_end_ma, const Eigen::VectorXd& eta,
-                                                  Eigen::VectorXd& T, Eigen::MatrixXd* jacobian,
-                                                  Eigen::MatrixXd* face_jacobian) const {
-    if (face_jacobian && (!jacobian || jacobian == face_jacobian))
-        throw std::invalid_argument("Face sensitivities require a separate cell Jacobian");
-    const auto& epoch = epochs_.at(index);
-    const auto& first = configs()[index];
-    const auto& last = configs()[index + 1];
-    if (!(first.age_ma >= age_begin_ma && age_begin_ma > age_end_ma && age_end_ma >= last.age_ma))
-        throw std::invalid_argument("Temperature step must lie within one epoch");
-    const auto& knots = parameter_space_.ages_ma();
-    const auto knot = std::upper_bound(knots.begin(), knots.end(), age_begin_ma, std::greater<>{});
-    if (knot != knots.end() && *knot > age_end_ma)
-        throw std::invalid_argument("End the temperature step at the next basal flux knot");
-    if (T.size() != static_cast<Eigen::Index>(epoch.initial_grid.cells.size()) || !T.allFinite())
-        throw std::invalid_argument("Expected one finite initial temperature per epoch cell");
-    if (jacobian &&
-        (jacobian->rows() != T.size() || jacobian->cols() != eta.size() || !jacobian->allFinite()))
-        throw std::invalid_argument(
-            "Expected finite initial sensitivities for every cell and parameter");
-
-    const double theta = (first.age_ma - age_end_ma) / (first.age_ma - last.age_ma);
-    const auto grid = epoch.mesh.at(theta);
-    std::vector<double> phi(grid.cells.size());
-    epoch.update_porosity(grid, theta, phi);
-    const auto lithotypes = epoch.materials(input_);
-    auto boundaries = bc(first, last, theta, nullptr, age_end_ma);
-    const double mid_age = std::midpoint(age_begin_ma, age_end_ma);
-    Eigen::VectorXd dq_deta;
-    double q;
-    if (jacobian) {
-        q = parameter_space_.at(mid_age, eta, dq_deta);
-    } else {
-        const BasinHeatParameterSpace flux(parameter_space_.ages_ma(),
-                                           parameter_space_.to_physical(eta));
-        q = flux.at(mid_age);
-    }
-    boundaries.q_basal = [q](Point2D) { return q; };
-    ColHeatSystem system(grid, phi, lithotypes, kBasinFluid, std::move(boundaries));
-    TimeIntegrator integrator;
-    integrator.set_linear_solver(settings_.linear_solver);
-    integrator.set_initial_solution(0.0, T);
-    const double dt = (age_begin_ma - age_end_ma) * kSecondsPerMa;
-    (void)advance_bdf1(integrator, system, dt, dt, age_end_ma, settings_);
-    const Eigen::VectorXd& accepted_T = integrator.current_snapshot().u;
-    if (jacobian) {
-        auto cell_S = advance_cell_sensitivities(system, accepted_T, dt, *jacobian, dq_deta);
-        if (face_jacobian) {
-            (void)parameter_space_.at(age_end_ma, eta, dq_deta);
-            *face_jacobian = system.horizontal_face_sensitivities(accepted_T, cell_S, dq_deta);
-        }
-        *jacobian = std::move(cell_S);
-    }
-    T = accepted_T;
 }
 
 Eigen::VectorXd
@@ -496,8 +418,8 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
     if (ddm)
         ddm->Z.setZero(I.size(), ddm->eta.size());
     result.epochs.reserve(configs.size() - 1);
-    TimeIntegrator integrator;
-    integrator.set_linear_solver(settings.linear_solver);
+    NonlinearSolver temperature_solver;
+    temperature_solver.set_linear_solver(settings.linear_solver);
     result.timings.grid_s += elapsed_seconds(grid_start);
 
     for (std::size_t epoch_index = 0; epoch_index + 1 < configs.size(); ++epoch_index) {
@@ -542,7 +464,6 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
             }
         }
         double t = 0.0;
-        integrator.set_initial_solution(t, T);
         epoch_stats.timings.grid_s += elapsed_seconds(grid_start);
         const auto& ages = parameter_space_.ages_ma();
         auto knot = std::upper_bound(ages.begin(), ages.end(), cfg0.age_ma, std::greater<>{});
@@ -568,21 +489,30 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
                                          std::midpoint(age, end_age));
             ColHeatSystem system(grid, phi, lithotypes, kBasinFluid, std::move(step_bc));
             step_stats.timings.grid_s += elapsed_seconds(grid_start);
-            const TimeIntegrationResult step =
-                advance_bdf1(integrator, system, t_next, dt, end_age, settings);
+            const auto step = advance_bdf1(system, dt, T, temperature_solver, settings.nonlinear,
+                                           settings.linear);
+            if (!step.converged()) {
+                throw std::runtime_error(
+                    "basin nonlinear solve failed at age " + std::to_string(end_age) +
+                    ": nonlinear_status=" + std::to_string(static_cast<int>(step.status)) +
+                    " linear_status=" +
+                    std::to_string(
+                        step.last_linear_status ? static_cast<int>(*step.last_linear_status) : -1) +
+                    " nonlinear_iterations=" + std::to_string(step.iterations) +
+                    " residual=" + std::to_string(step.r_norm));
+            }
             step_stats.timings.nonlinear = step.timings;
             step_stats.timings.properties = system.property_timings();
-            const Eigen::VectorXd& T1 = integrator.current_snapshot().u;
             const auto easy_ro_start = Clock::now();
-            system.interpolate_horizontal_temperature(T1, end_bc, face_T);
+            system.interpolate_horizontal_temperature(T, end_bc, face_T);
             copy_face_temperatures(node_T1);
             std::optional<EasyRoStepSensitivities> ro_ddm;
             if (ddm) {
                 (void)flux->at(std::midpoint(age, end_age), ddm->eta, dq);
-                ddm->S = advance_cell_sensitivities(system, T1, dt, ddm->S, dq);
+                ddm->S = advance_cell_sensitivities(system, T, dt, ddm->S, dq);
                 (void)flux->at(end_age, ddm->eta, dq);
                 node_S1 = material_sensitivities(
-                    grid, system.horizontal_face_sensitivities(T1, ddm->S, dq));
+                    grid, system.horizontal_face_sensitivities(T, ddm->S, dq));
                 ro_ddm.emplace(node_S0, node_S1, ddm->Z);
             }
             easy_ro.advance(node_T0, node_T1, epoch_begin + t, epoch_begin + t_next,
@@ -591,15 +521,15 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
                 node_S0.swap(node_S1);
             node_T0.swap(node_T1);
             step_stats.timings.easy_ro_s += elapsed_seconds(easy_ro_start);
-            step_stats.timesteps = step.accepted_steps;
-            step_stats.nonlinear_iterations = step.nonlinear_iterations;
+            step_stats.timesteps = 1;
+            step_stats.nonlinear_iterations = step.iterations;
             step_stats.linear_iterations = step.linear_iterations;
             t = t_next;
             age = end_age;
             const bool at_event = t == duration;
             if (settings.intermediate_snapshots || (configuration_output && at_event))
                 observe_state(
-                    grid, T1, I, easy_ro,
+                    grid, T, I, easy_ro,
                     at_event ? BasinSnapshot::Kind::before_event : BasinSnapshot::Kind::timestep,
                     epoch_index, epoch_stats.timesteps + step_stats.timesteps,
                     at_event ? cfg1.age_ma : step_stats.age_end_ma, observe, step_stats.timings);
@@ -622,7 +552,7 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
         const auto transfer_start = Clock::now();
         const auto P_T = temperature_transfer(grid, next_grid, last ? -1 : born);
         const auto P_I = maturity_transfer(grid, next_grid, born);
-        T = P_T * integrator.current_snapshot().u;
+        T = (P_T * T).eval();
         I = apply_maturity_transfer(P_I, I, easy_ro.reaction_count());
         if (ddm) {
             ddm->S = (P_T * ddm->S).eval();

@@ -26,7 +26,7 @@ public:
     }
 
     void assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& r) const override;
-    void assemble_matrix(const Eigen::VectorXd& T, Matrix& M) const;
+    void assemble_matrix(const Eigen::VectorXd& T, Matrix& M) const override;
 
     // Assemble K + alpha*M at T and return the basal forcing -dR/dq.
     [[nodiscard]] Eigen::VectorXd assemble_ddm_matrix(const Eigen::VectorXd& T, double alpha,
@@ -44,21 +44,14 @@ public:
     horizontal_face_sensitivities(const Eigen::VectorXd& T, const Eigen::MatrixXd& cell_S,
                                   const Eigen::VectorXd& dq_deta) const;
 
-    void assemble_residual(double t, const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
+    void assemble_residual(const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
                            Eigen::VectorXd& r) const override;
-    void assemble_matrix(NonlinearMethod method, double t, const Eigen::VectorXd& T,
-                         const Eigen::VectorXd& dT_dt, double alpha, Matrix& M) const override;
+    void assemble_matrix(const Eigen::VectorXd& T, double alpha, Matrix& M) const override;
 
 private:
-    void assemble_picard_matrix(const Eigen::VectorXd& T, Matrix& M) const override {
-        assemble_matrix(T, M);
-    }
-    void assemble_newton_matrix(const Eigen::VectorXd& T, Matrix& M) const override;
-
     void update_coefficients(const Eigen::VectorXd& T, double& property_s) const;
     void prepare_faces();
     void add_accumulation_residual(const Eigen::VectorXd& dT_dt, Eigen::VectorXd& r) const;
-    void assemble_matrix(const Eigen::VectorXd& T, double alpha, Matrix& M) const;
     template <class Sparse>
     void assemble_sparse_matrix(const Eigen::VectorXd& T, double alpha, Sparse& M) const;
 

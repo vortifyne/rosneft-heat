@@ -1,7 +1,6 @@
 #pragma once
 
 #include "numerics/linear/linear_solver.hpp"
-#include "numerics/nonlinear/nonlinear_method.hpp"
 #include "numerics/nonlinear/nonlinear_system.hpp"
 #include "numerics/timing.hpp"
 
@@ -9,7 +8,6 @@
 #include <optional>
 
 struct NonlinearSolveRequest {
-    NonlinearMethod method = NonlinearMethod::picard;
     double rtol = 1.0e-8;
     double atol = 1.0e-8;
     int maxiter = 200;

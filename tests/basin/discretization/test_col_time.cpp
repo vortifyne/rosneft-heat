@@ -27,7 +27,7 @@ TEST(ColHeatSystem, DdmRightHandSideMatchesBoundaryAndHistoryDerivatives) {
     const auto residual = [&](double delta) {
         q = 0.3 + delta * 0.7;
         Eigen::VectorXd r;
-        system.assemble_residual(dt, T, T * (-delta / dt), r);
+        system.assemble_residual(T, T * (-delta / dt), r);
         return r;
     };
     const Eigen::VectorXd plus = residual(h);

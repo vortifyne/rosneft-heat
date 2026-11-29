@@ -59,7 +59,7 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Eigen
     Eigen::VectorXd dx(x.size());
     for (int iteration = 0; iteration < request.maxiter; ++iteration) {
         start = Clock::now();
-        system.assemble_matrix(request.method, x, A);
+        system.assemble_matrix(x, A);
         timings.assembly.matrix_s += elapsed_seconds(start);
 
         b = -r;
