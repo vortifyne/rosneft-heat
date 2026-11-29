@@ -1,17 +1,10 @@
-"""
-    System direcotry choose via XDG FileChooser portal.
-
-    D-Bus client is bundled
-"""
+"""Choose a local directory through the XDG FileChooser portal."""
 
 from __future__ import annotations
 
 import asyncio
 import os
 from pathlib import Path
-import queue
-import sys
-import threading
 from urllib.parse import unquote_to_bytes, urlsplit
 import uuid
 

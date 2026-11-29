@@ -8,18 +8,30 @@ _ROW = re.compile(rb'<row r="([0-9]+)">' + b''.join(
     for letter in range(ord('A'), ord('I'))) + rb'</row>')
 
 
-def numeric_sheet(book, sheet, columns, cancelled):
-    """Decode blocks of canonical numeric XML; return None on another layout."""
+# Read ordinary inline headers from the already decompressed first block
+# Shared strings, escaped text and non-ASCII encodings go through openpyxl
+_HEADER = re.compile(b''.join(
+    rb'<c r="' + bytes([letter]) + rb'1"(?: s="[0-9]+")? t="inlineStr"><is><t>([^<&\r\n]+)</t></is></c>'
+    for letter in range(ord('A'), ord('I'))))
+
+
+def numeric_sheet(book, sheet, cancelled, ages_only=False):
+    """Read canonical eight-column worksheets in blocks, or defer to Excel."""
     import numpy as np
     import pandas as pd
-    if len(columns) != 8 or not hasattr(sheet, '_worksheet_path'):
+    if not hasattr(sheet, '_worksheet_path'):
         return None
     with book._archive.open(sheet._worksheet_path) as raw:
-        prefix = raw.read(65536)
-        _, marker, rest = prefix.partition(b'<sheetData><row r="1">')
-        if not marker or b'</row>' not in rest:
+        _, marker, rest = raw.read(65536).partition(b'<sheetData><row r="1">')
+        header, close, rest = rest.partition(b'</row>')
+        if not marker or not close:
             return None
-        rest = rest.split(b'</row>', 1)[1]
+        inline = _HEADER.fullmatch(header) if header.isascii() else None
+        columns = [name.decode('ascii') for name in inline.groups()] if inline else next(sheet.values, ())
+        if (len(columns) != 8 or not all(isinstance(name, str) and name for name in columns)
+                or len(set(columns)) != 8 or not compatible(columns)):
+            return None
+        ages = set()
         chunks = []
         next_row = 2
         while True:
@@ -35,8 +47,11 @@ def numeric_sheet(book, sheet, columns, cancelled):
                 if match.start() != pos or int(match[1]) != next_row:
                     return None
                 next_row += 1
-                values.extend(b' '.join(match.groups()[1:]))
-                values.append(32)
+                if ages_only:
+                    ages.add(match[3])
+                else:
+                    values.extend(b' '.join(match.groups()[1:]))
+                    values.append(32)
                 pos = match.end()
             if pos != stop:
                 return None
@@ -48,6 +63,8 @@ def numeric_sheet(book, sheet, columns, cancelled):
             if not block or len(body) - stop > 65536:
                 return None
             rest = body[stop:] + block
+        if ages_only and next_row > 2:
+            return ages
         if chunks:
             return pd.DataFrame(np.concatenate(chunks), columns=columns)
         return None
@@ -69,21 +86,33 @@ def read_layers(path, *, properties_only=False, cancelled=lambda: False):
             if cancelled():
                 raise InterruptedError('Loading stopped')
             sheet.reset_dimensions()
-            columns = next(sheet.values, ())
-            is_property = compatible(columns)
-            if properties_only and not is_property:
-                return {}
-            frame = None
-            if (is_property and all(isinstance(c, str) and c for c in columns)
-                    and len(set(columns)) == len(columns)):
-                frame = numeric_sheet(book.book, sheet, columns, cancelled)
+            frame = numeric_sheet(book.book, sheet, cancelled)
             if frame is None:
+                if properties_only and not compatible(next(sheet.values, ())):
+                    return {}
                 frame = pd.read_excel(book, sheet.title)
             layers[sheet.title] = frame
         return layers
 
 
-def load_directory(directory, emit=lambda _: None, cancelled=lambda: False):
+def configuration_ages(path, cancelled):
+    import pandas as pd
+    ages = set()
+    with pd.ExcelFile(path, engine='openpyxl') as book:
+        for sheet in book.book.worksheets:
+            if cancelled():
+                raise InterruptedError('Loading stopped')
+            sheet.reset_dimensions()
+            values = numeric_sheet(book.book, sheet, cancelled, ages_only=True)
+            if values is None:
+                values = pd.read_excel(book, sheet.title).iloc[:, 1].unique()
+            ages.update(float(format(float(age), '.15g')) for age in values)
+    if len(ages) < 2:
+        raise ValueError('At least two configuration ages are required.')
+    return tuple(sorted(ages, reverse=True))
+
+
+def load_directory(directory, emit=lambda _: None, cancelled=lambda: False, *, prepare=None):
     data, properties, units = {}, [], {}
     files = sorted(path for path in Path(directory).iterdir()
                    if path.suffix.lower() == '.xlsx' and not path.name.startswith('~$'))
@@ -100,7 +129,7 @@ def load_directory(directory, emit=lambda _: None, cancelled=lambda: False):
                 continue
             prop = path.stem
             properties.append(prop)
-            data[prop] = layers
+            data[prop] = prepare(layers) if prepare is not None else layers
             column = next(name for name in next(iter(layers.values())).columns
                           if name.startswith('Aver') and '[' in name)
             units[prop] = column.split('[', 1)[1].rstrip(']')

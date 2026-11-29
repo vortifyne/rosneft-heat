@@ -68,7 +68,7 @@ def attach(window, arguments):
                     QtCore.QTimer.singleShot(800,page[0].stop_button.click)
                     phase[0]='forward-stop'
             elif state=='portal':
-                if page[0].picker_task is not None:return
+                if page[0].picker.active:return
                 assert page[0].active == forward_data.resolve()
                 report['native_portal_checked']=True
                 page[0].start_button.click();assert page[0].running
@@ -130,7 +130,7 @@ def attach(window, arguments):
                 assert viewer._frame is viewer._get_pdata('Temperature').frame(len(viewer.current_times)-1)
                 assert viewer._loading_overlay.isHidden()
                 save('inverse-viewer.png')
-                assert page[0].initial_knots() is None
+                assert page[0].flux.initial_knots() is None
                 window.title_bar.back.click();window.open_page('viewer');page[0]=window.pages['viewer']
                 assert window.title_bar.brand.text() == 'Visualization'
                 assert page[0].choice.count() == 2
@@ -156,7 +156,7 @@ def check_flux_run(window, source):
         window.open_page('inverse')
         page = window.pages['inverse']
         page.add_directory(source)
-        assert page.initial_knots() is None
+        assert page.flux.initial_knots() is None
         def wait_for(predicate, timeout):
             deadline = time.monotonic() + timeout
             while not predicate():
@@ -169,7 +169,7 @@ def check_flux_run(window, source):
             dialog = app.activeModalWidget()
             try:
                 assert dialog.right.isHidden() and dialog.constant.isVisible()
-                assert dialog.nodes.count() == len(page.ages)
+                assert dialog.nodes.count() == len(page.flux.ages)
                 dialog.nodes.setCurrentRow(0)
                 assert all(field.isReadOnly() for field in dialog.fields[dialog.left])
                 dialog.initial_mode.setCurrentIndex(1)
@@ -190,7 +190,7 @@ def check_flux_run(window, source):
                         QtCore.QEvent.MouseMove, QtCore.QPointF(end), QtCore.Qt.NoButton,
                         QtCore.Qt.LeftButton, QtCore.Qt.NoModifier))
                     QtTest.QTest.mouseRelease(plot.viewport(), QtCore.Qt.LeftButton, pos=end)
-                oldest, youngest = page.ages[0], page.ages[-1]
+                oldest, youngest = page.flux.ages[0], page.flux.ages[-1]
                 age = round(youngest + .573 * (oldest - youngest), 6)
                 button = dialog.buttons.button(QtWidgets.QDialogButtonBox.Save)
                 assert button.isEnabled()  # Equal adjacent fluxes are valid
@@ -247,13 +247,13 @@ def check_flux_run(window, source):
                 edit()
         timer.timeout.connect(on_dialog)
         timer.start(50)
-        page.edit_parameters.click()
-        wait_for(lambda: errors or page.initial_knots() is not None, 60)
+        page.flux.click()
+        wait_for(lambda: errors or page.flux.initial_knots() is not None, 60)
         if errors:
             raise errors[0]
 
-        knots = page.initial_knots()
-        assert knots[1][0] not in page.ages
+        knots = page.flux.initial_knots()
+        assert knots[1][0] not in page.flux.ages
         for key, value in {'dx':'1000', 'dz':'200', 'dt-ma':'5', 'maxiter':'1', 'maxfev':'2'}.items():
             page.editors[key].setText(value)
         page.start_button.click()

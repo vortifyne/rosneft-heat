@@ -14,13 +14,18 @@ from PyQt5 import QtWidgets, QtCore, QtGui
 import pyqtgraph as pg
 from pyqtgraph.functions import arrayToQPath
 
+# Keep numeric helpers
+from viewer_model import (
+    N_SUB, FrameView, PropData, build_quads, burial_field, layer_sort_key,
+    nearest_rows, upper_bound,
+)
+
 
 # -----------------------------------------------------------------------
 # Backstip boys optimization
 # Constants
 # -----------------------------------------------------------------------
 
-N_SUB = 3                      # sub-bands per cell in Top->Bot mode
 LUT_SIZE = 4096                # colour quantisation levels
 CACHE_MAX_FRAMES = 24
 CACHE_MAX_QUADS = 4_000_000    # rough memory cap for cached frames
@@ -49,265 +54,6 @@ def get_app_dir():
     if getattr(sys, 'frozen', False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.abspath(__file__))
-
-
-_REQUIRED_COLUMNS = {
-    'X', 'Time_Ma', 'Z_Top [m]', 'Z_Bot [m]', 'Z_Aver [m]',
-}
-
-
-def _sheet_matches_schema(df):
-    """Проверяет, что лист xlsx имеет структуру данных свойства слоя."""
-    cols = set(df.columns)
-    if not _REQUIRED_COLUMNS.issubset(cols):
-        return False
-    has_top = any(c.startswith('Top') and '[' in c for c in df.columns)
-    has_bot = any(c.startswith('Bot') and '[' in c for c in df.columns)
-    has_aver = any(c.startswith('Aver') and '[' in c for c in df.columns)
-    return has_top and has_bot and has_aver
-
-
-def layer_sort_key(name):
-    parts = name.replace('Layer_', '').split('_')
-    return tuple(int(p) for p in parts)
-
-
-# -----------------------------------------------------------------------
-# Backstip boys optimization
-# Numeric core (no Qt): all per-frame work is vectorised over the whole
-# frame instead of looping over layers / cells in Python
-# -----------------------------------------------------------------------
-
-def upper_bound(x, st, en, v):
-    """For every segment [st, en) of ascending x: count of items <= v.
-    Vectorised bisection over all segments at once."""
-    lo = st.copy()
-    hi = en.copy()
-    if st.size == 0:
-        return lo - st
-    steps = int((en - st).max()).bit_length() + 1
-    for _ in range(steps):
-        act = lo < hi
-        if not act.any():
-            break
-        mid = (lo + hi) >> 1
-        right = act & (x[np.where(act, mid, 0)] <= v)
-        lo = np.where(right, mid + 1, lo)
-        hi = np.where(act & ~right, mid, hi)
-    return lo - st
-
-
-def nearest_rows(x, st, en, v, segments=None):
-    """Per segment: nearest node to v (ties go left), left node, next node,
-    and whether v lies inside the segment's x range."""
-    if segments is None or not np.isfinite(v):
-        cnt = upper_bound(x, st, en, v)
-    else:
-        cnt = np.fromiter((xs.searchsorted(v, side='right') for xs in segments),
-                          dtype=np.intp, count=len(segments))
-    n = en - st
-    left = np.clip(cnt - 1, 0, n - 1)
-    nxt = np.minimum(left + 1, n - 1)
-    xl = x[st + left]
-    xr = x[st + nxt]
-    near = np.where((left >= n - 1) | (v - xl <= xr - v), left, left + 1)
-    inside = (v >= x[st]) & (v <= x[en - 1])
-    return st + near, st + left, st + nxt, inside
-
-
-class FrameView:
-    """Segments (one per layer) of a single time step: views into PropData."""
-
-    def __init__(self, pd, a, b):
-        self.pd = pd
-        self.st = pd.seg_start[a:b]
-        self.en = pd.seg_end[a:b]
-        self.layer = pd.seg_layer[a:b]
-        self.r0 = int(self.st[0])
-        self.r1 = int(self.en[-1])
-        self.dict_rank = pd.dict_rank[self.layer]
-        self.x_segments = (tuple(pd.x[start:end] for start, end in zip(self.st, self.en))
-                           if self.st.size <= 32 else None)
-
-
-class PropData:
-    """All layers of one property packed into flat float64 arrays sorted by
-    (time step, layer), so that any frame is a contiguous slice."""
-
-    def __init__(self, layers):
-        names = list(layers.keys())
-        dict_pos = {n: i for i, n in enumerate(names)}
-        self.names = sorted(names, key=layer_sort_key, reverse=True)
-        self.dict_rank = np.array([dict_pos[n] for n in self.names],
-                                  dtype=np.int64)
-
-        chunks = []
-        lens = []
-        for n in self.names:
-            a = layers[n].iloc[:, [0, 1, 2, 3, 5, 6, 7]].to_numpy(
-                dtype=np.float64, na_value=np.nan)
-            chunks.append(a)
-            lens.append(a.shape[0])
-        if chunks:
-            allv = np.concatenate(chunks)
-            lay = np.repeat(np.arange(len(chunks)), lens)
-        else:
-            allv = np.empty((0, 7))
-            lay = np.empty(0, dtype=np.int64)
-
-        ok = ~np.isnan(allv[:, 1])
-        if not ok.all():
-            allv = allv[ok]
-            lay = lay[ok]
-
-        ts = np.unique(allv[:, 1])
-        T = ts.size
-        self.n_frames = T
-        self.times_desc = ts[::-1].copy()
-        self.times = self.times_desc.tolist()
-        self.frame_cache = {}
-
-        if T == 0:
-            self.x = self.zt = self.zb = self.vt = self.vb = self.va = \
-                np.empty(0)
-            self.seg_start = self.seg_end = self.seg_time = \
-                self.seg_layer = np.empty(0, dtype=np.int64)
-            self.pair_ok = np.empty(0, dtype=bool)
-            self.ptr = np.zeros(1, dtype=np.int64)
-            self.z_min, self.z_max = 0.0, 1.0
-            self.v_min, self.v_max = 0.0, 1.0
-            return
-
-        frame = (T - 1) - np.searchsorted(ts, allv[:, 1])
-        order = np.lexsort((lay, frame))
-        allv = allv[order]
-        lay = lay[order]
-        frame = frame[order]
-        R = allv.shape[0]
-
-        col = np.ascontiguousarray
-        self.x = col(allv[:, 0])
-        self.zt = col(allv[:, 2])
-        self.zb = col(allv[:, 3])
-        self.vt = col(allv[:, 4])
-        self.vb = col(allv[:, 5])
-        self.va = col(allv[:, 6])
-
-        chg = np.flatnonzero((frame[1:] != frame[:-1])
-                             | (lay[1:] != lay[:-1])) + 1
-        self.seg_start = np.concatenate(([0], chg)).astype(np.int64)
-        self.seg_end = np.concatenate((chg, [R])).astype(np.int64)
-        self.seg_time = frame[self.seg_start]
-        self.seg_layer = lay[self.seg_start]
-        self.ptr = np.searchsorted(self.seg_time, np.arange(T + 1))
-
-        # pair_ok[i]: rows i and i+1 belong to the same layer and time step
-        self.pair_ok = np.ones(max(R - 1, 0), dtype=bool)
-        self.pair_ok[self.seg_end[:-1] - 1] = False
-
-        z_min = min(np.nanmin(self.zt), np.nanmin(self.zb))
-        z_max = max(np.nanmax(self.zt), np.nanmax(self.zb))
-        margin = (z_max - z_min) * 0.03
-        self.z_min = float(z_min - margin)
-        self.z_max = float(z_max + margin)
-        self.v_min = float(np.nanmin(self.va))
-        self.v_max = float(np.nanmax(self.va))
-
-    def frame(self, k):
-        fr = self.frame_cache.get(k)
-        if fr is None:
-            fr = FrameView(self, self.ptr[k], self.ptr[k + 1])
-            self.frame_cache[k] = fr
-        return fr
-
-
-def build_quads(pd, fr, mode, n_sub=N_SUB):
-    """All cells of a frame as (M,4) x / z arrays plus one value per quad."""
-    i0 = np.flatnonzero(pd.pair_ok[fr.r0:fr.r1 - 1]) + fr.r0
-    if i0.size == 0:
-        return None
-    i1 = i0 + 1
-    xl, xr = pd.x[i0], pd.x[i1]
-    ztl, ztr = pd.zt[i0], pd.zt[i1]
-    zbl, zbr = pd.zb[i0], pd.zb[i1]
-
-    if mode == 'interp' and n_sub > 1:
-        f = np.arange(n_sub + 1) / n_sub
-        f0 = f[:-1][None, :]
-        f1 = f[1:][None, :]
-        fm = (f0 + f1) / 2.0
-        dl = (zbl - ztl)[:, None]
-        dr = (zbr - ztr)[:, None]
-        z0l = ztl[:, None] + f0 * dl
-        z1l = ztl[:, None] + f1 * dl
-        z0r = ztr[:, None] + f0 * dr
-        z1r = ztr[:, None] + f1 * dr
-        vtl, vbl = pd.vt[i0][:, None], pd.vb[i0][:, None]
-        vtr, vbr = pd.vt[i1][:, None], pd.vb[i1][:, None]
-        val = (vtl + fm * (vbl - vtl) + vtr + fm * (vbr - vtr)) / 2.0
-        pz = np.stack([z0l, z0r, z1r, z1l], axis=-1).reshape(-1, 4)
-        px = np.repeat(np.stack([xl, xr, xr, xl], axis=-1), n_sub, axis=0)
-        val = val.reshape(-1)
-    else:
-        px = np.stack([xl, xr, xr, xl], axis=-1)
-        pz = np.stack([ztl, ztr, zbr, zbl], axis=-1)
-        val = pd.va[i0]
-    return px, pz, val
-
-
-def burial_field(pd, sx, n_z=300):
-    """Burial plot data at X = sx, vectorised over all layers and times."""
-    if pd.seg_start.size == 0:
-        return None
-    rows, _, _, inside = nearest_rows(pd.x, pd.seg_start, pd.seg_end, sx)
-    sel = np.flatnonzero(inside)
-    if sel.size == 0:
-        return None
-    r = rows[sel]
-    seg_t = pd.times_desc[pd.seg_time[sel]]
-    seg_l = pd.seg_layer[sel]
-    zt, zb, vt, vb = pd.zt[r], pd.zb[r], pd.vt[r], pd.vb[r]
-
-    z_min_g = float(min(np.nanmin(zt), np.nanmin(zb)))
-    z_max_g = float(max(np.nanmax(zt), np.nanmax(zb)))
-    depth_grid = np.linspace(z_min_g, z_max_g, n_z)
-
-    ages = pd.times_desc[::-1]
-    age_fine = np.arange(ages.min(), ages.max() + 0.5, 1.0)
-    age_fine = np.unique(np.concatenate([age_fine, ages]))
-    field = np.full((age_fine.size, n_z), np.nan)
-
-    order = np.lexsort((seg_t, seg_l))
-    cuts = np.flatnonzero(np.diff(seg_l[order])) + 1
-    dg = depth_grid[None, :]
-    lines = []
-
-    for g in np.split(order, cuts):
-        t = seg_t[g]
-        ztp, zbp, vtp, vbp = zt[g], zb[g], vt[g], vb[g]
-
-        in_rng = (age_fine >= t[0]) & (age_fine <= t[-1])
-        rows_f = np.flatnonzero(in_rng)
-        ti = age_fine[in_rng]
-        z0 = np.interp(ti, t, ztp)
-        z1 = np.interp(ti, t, zbp)
-        v0 = np.interp(ti, t, vtp)
-        v1 = np.interp(ti, t, vbp)
-
-        ins = (dg >= z0[:, None]) & (dg <= z1[:, None])
-        th = (z1 - z0)[:, None]
-        with np.errstate(divide='ignore', invalid='ignore'):
-            vals = v0[:, None] + (dg - z0[:, None]) / th * (v1 - v0)[:, None]
-        vals = np.where(th > 0, vals, v0[:, None])
-        blk = field[rows_f]
-        blk[ins] = vals[ins]
-        field[rows_f] = blk
-
-        tf = np.linspace(t[0], t[-1], 200)
-        lines.append(np.column_stack([tf, np.interp(tf, t, ztp)]))
-        lines.append(np.column_stack([tf, np.interp(tf, t, zbp)]))
-
-    return age_fine, depth_grid, field, lines, z_min_g, z_max_g
 
 
 def _import_mpl():
@@ -664,13 +410,9 @@ class BasinViewer(QtWidgets.QWidget):
         self.resize(1200, 700)
 
         self.xlsx_dir = str(directory) if directory is not None else get_app_dir()
-        self.data = {}          # prop_name -> {layer_name -> DataFrame}
-        self.properties = []
-        self.units = {}
         self.time_index = 0
         self.current_times = []
 
-        self._pdata = dict(prepared or {})                # prop -> PropData
         self._frame = None              # FrameView on screen (hover/profile)
         self._shown = []                # items of the current frame
         self._cache = OrderedDict()     # (prop, k, mode) -> (items, cost)
@@ -688,9 +430,12 @@ class BasinViewer(QtWidgets.QWidget):
         self._build_color_lut()
 
         if loaded is None:
-            self._load_data()
-        else:
-            self.data, self.properties, self.units = loaded
+            from viewer_data import load_directory
+            loaded = load_directory(self.xlsx_dir)
+        properties, self.properties, self.units = loaded
+        self._property_data = dict(properties)
+        if prepared:
+            self._property_data.update(prepared)
         self._init_ui()
 
         if preferred in self.properties:
@@ -703,26 +448,11 @@ class BasinViewer(QtWidgets.QWidget):
     # Загрузка данных
     # -------------------------------------------------------------------
 
-    def _load_data(self):
-        from viewer_data import load_directory
-        self.data, self.properties, self.units = load_directory(self.xlsx_dir)
-
-    def _warn_no_valid_files(self, all_xlsx):
-        QtWidgets.QMessageBox.critical(
-            self, 'Ошибка',
-            f'В папке {self.xlsx_dir} есть xlsx-файлы ({len(all_xlsx)} шт.), '
-            f'но ни один не подходит по структуре для визуализации.\n\n'
-            f'Нужны файлы со столбцами вида '
-            f'X, Time_Ma, Z_Top, Z_Bot, Z_Aver, Top/Bot/Aver '
-            f'(как Porosity.xlsx, Lithology.xlsx и т.п.).'
-        )
-
     def _get_pdata(self, prop):
-        pd_ = self._pdata.get(prop)
-        if pd_ is None:
-            pd_ = PropData(self.data[prop])
-            self._pdata[prop] = pd_
-        return pd_
+        data = self._property_data[prop]
+        if not isinstance(data, PropData):
+            data = self._property_data[prop] = PropData(data)
+        return data
 
     # -------------------------------------------------------------------
     # UI
@@ -919,9 +649,6 @@ class BasinViewer(QtWidgets.QWidget):
     # Палитра
     # -------------------------------------------------------------------
 
-    def _get_colormap(self):
-        return self._cmap
-
     def _build_color_lut(self):
         """Quantised colour table: LUT index -> compact id of a distinct
         colour (a few hundred at most), plus the RGBA of every id."""
@@ -934,7 +661,6 @@ class BasinViewer(QtWidgets.QWidget):
                   | (rgba[:, 2] << 8) | rgba[:, 3])
         uniq, inv = np.unique(packed, return_inverse=True)
         self._lut_cid = inv.reshape(-1).astype(np.uint16)
-        self._lut_k = int(uniq.size)
         self._lut_rgba = np.stack(
             [(uniq >> 24) & 255, (uniq >> 16) & 255,
              (uniq >> 8) & 255, uniq & 255], axis=1).astype(np.int64)
@@ -1185,41 +911,21 @@ class BasinViewer(QtWidgets.QWidget):
             self._prof_lines.set_zs(np.empty(0))
             return
 
-        pd_ = fr.pd
         sx = float(self._slice_line.value())
         unit = self._current_unit
         if unit != self._prof_unit:
             self.profile_widget.setLabel('bottom', f'Value [{unit}]')
             self._prof_unit = unit
 
-        near, _, _, inside = nearest_rows(pd_.x, fr.st, fr.en, sx, fr.x_segments)
-        rr = near[inside]
+        rr = fr.profile_rows(sx)
         mode = self.profile_mode.currentIndex()
         previous = self._profile_selection
         if previous and previous[0] is fr and previous[1] == mode and np.array_equal(rr, previous[2]):
             _fix_y_range(self.profile_widget, self._fixed_z_min, self._fixed_z_max)
             return
         self._profile_selection = fr, mode, rr
-        zt = pd_.zt[rr]
-        zb = pd_.zb[rr]
-        if mode == 0:
-            v0 = v1 = pd_.va[rr]
-        else:
-            v0 = pd_.vt[rr]
-            v1 = pd_.vb[rr]
-
-        xs = np.empty(2 * rr.size)
-        ys = np.empty(2 * rr.size)
-        xs[0::2] = v0
-        xs[1::2] = v1
-        ys[0::2] = zt
-        ys[1::2] = zb
+        xs, ys, zz = fr.profile(rr, interpolate=mode != 0)
         self._prof_curve.setData(xs, ys, connect='pairs')
-
-        zz = np.concatenate((zt, zb))
-        if zz.size:
-            _, first = np.unique(np.round(zz, 1), return_index=True)
-            zz = zz[first]
         self._prof_lines.set_zs(zz)
 
         _fix_y_range(self.profile_widget, self._fixed_z_min, self._fixed_z_max)
@@ -1229,25 +935,7 @@ class BasinViewer(QtWidgets.QWidget):
     # -------------------------------------------------------------------
 
     def _hover_hit(self, fr, mx, mz):
-        pd_ = fr.pd
-        x = pd_.x
-        st, en = fr.st, fr.en
-        near, left, nxt, inside = nearest_rows(x, st, en, mx, fr.x_segments)
-
-        x0 = x[left]
-        dx = x[nxt] - x0
-        ok = dx != 0
-        frac = np.where(ok, (mx - x0) / np.where(ok, dx, 1.0), 0.0)
-        zt = pd_.zt[left] + frac * (pd_.zt[nxt] - pd_.zt[left])
-        zb = pd_.zb[left] + frac * (pd_.zb[nxt] - pd_.zb[left])
-
-        hit = (inside & (np.minimum(zt, zb) <= mz)
-               & (mz <= np.maximum(zt, zb)))
-        cand = np.flatnonzero(hit)
-        if cand.size == 0:
-            return None
-        j = cand[np.argmin(fr.dict_rank[cand])]
-        return pd_.names[fr.layer[j]], pd_.va[near[j]]
+        return fr.pick(mx, mz)
 
     def _set_info(self, text):
         if text != self._last_hover_text:
