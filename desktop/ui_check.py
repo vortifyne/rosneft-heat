@@ -147,7 +147,7 @@ def attach(window, arguments):
     timer=QtCore.QTimer(window);timer.timeout.connect(tick);timer.start(150)
 
 def check_flux_run(window, source):
-    """Exercise both knot dialogs and run the packaged solver on the selected data."""
+    """Exercise the combined knot editor and run the packaged inverse solver."""
     from PyQt5 import QtGui
     import csv
 
@@ -157,20 +157,22 @@ def check_flux_run(window, source):
         page = window.pages['inverse']
         page.add_directory(source)
         assert page.initial_knots() is None
-        page.parameter_mode.setCurrentIndex(1)
         def wait_for(predicate, timeout):
             deadline = time.monotonic() + timeout
             while not predicate():
                 if time.monotonic() >= deadline:
                     raise TimeoutError(page.log.toPlainText())
                 QtTest.QTest.qWait(20)
-        wait_for(lambda: bool(page.ages), 60)
 
         errors = []
-        def edit(manual):
+        def edit():
             dialog = app.activeModalWidget()
             try:
-                plot = dialog.plot
+                assert dialog.right.isHidden() and dialog.constant.isVisible()
+                assert dialog.nodes.count() == len(page.ages)
+                dialog.parameter_mode.setCurrentIndex(1)
+                dialog.initial_mode.setCurrentIndex(1)
+                plot = dialog.left
                 def position(age, flux):
                     return plot.mapFromScene(plot.getViewBox().mapViewToScene(QtCore.QPointF(age, flux)))
                 def drag(i, age, flux):
@@ -184,29 +186,39 @@ def check_flux_run(window, source):
                 oldest, youngest = page.ages[0], page.ages[-1]
                 age = youngest + .573 * (oldest - youngest)
                 button = dialog.buttons.button(QtWidgets.QDialogButtonBox.Save)
-                if manual:
-                    before = plot.ages.copy()
-                    drag(1, youngest, 98)
-                    assert not button.isEnabled()
-                    drag(1, oldest, 72)
-                    assert (before == plot.ages).all()
-                else:
-                    drag(0, youngest, 90)
-                    drag(-1, oldest, 61)
-                    QtTest.QTest.mouseClick(plot.viewport(), QtCore.Qt.LeftButton, pos=position(age, 75))
-                    assert len(plot.ages) == 3
+                assert button.isEnabled()  # Equal adjacent fluxes are valid
+                drag(0, youngest, 90)
+                drag(-1, oldest, 61)
+                QtTest.QTest.mouseClick(plot.viewport(), QtCore.Qt.LeftButton, pos=position(age, 75))
+                assert len(plot.ages) == dialog.nodes.count() == 3
+                assert dialog.nodes.currentRow() == dialog.right.selected_index == 1
+                dialog.nodes.setCurrentRow(0)
+                assert dialog.left.selected_index == dialog.right.selected_index == 0
+                plot = dialog.right
+                before = plot.ages.copy()
+                drag(1, youngest, 98)
+                assert not button.isEnabled()
+                dialog.accept()
+                assert dialog.isVisible()
+                drag(1, oldest, 72)
+                assert (before == plot.ages).all()
+                assert dialog.nodes.currentRow() == dialog.left.selected_index == 1
                 assert button.isEnabled()
                 button.click()
             except Exception as error:
                 errors.append(error)
                 dialog.reject()
-        for manual, button in ((False, page.edit_parameters), (True, page.edit_initial)):
-            if manual:
-                page.initial_mode.setCurrentIndex(1)
-            QtCore.QTimer.singleShot(80, lambda m=manual: edit(m))
-            button.click()
-            if errors:
-                raise errors[0]
+        timer = QtCore.QTimer()
+        def on_dialog():
+            if app.activeModalWidget() is not None:
+                timer.stop()
+                edit()
+        timer.timeout.connect(on_dialog)
+        timer.start(50)
+        page.edit_parameters.click()
+        wait_for(lambda: errors or page.initial_knots() is not None, 60)
+        if errors:
+            raise errors[0]
 
         knots = page.initial_knots()
         assert knots[1][0] not in page.ages

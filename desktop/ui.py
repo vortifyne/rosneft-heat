@@ -269,27 +269,10 @@ class ModePage(QtWidgets.QWidget):
             self.ages = ()
             self.age_task = None
             self.flux_source = None
-            self.custom_knots = self.manual_knots = None
-            self.parameter_mode = QtWidgets.QComboBox()
-            self.parameter_mode.addItem('Configuration ages', 'default')
-            self.parameter_mode.addItem('Custom knots', 'manual')
-            self.edit_parameters = QtWidgets.QPushButton('Edit knots…')
-            self.initial_mode = QtWidgets.QComboBox()
-            self.initial_mode.addItem('Constant', 'constant')
-            self.initial_mode.addItem('Manual curve', 'manual')
-            self.constant_flux = QtWidgets.QLineEdit(self.format_value(self.defaults['initial-q']))
-            self.edit_initial = QtWidgets.QPushButton('Edit flux…')
-            for title, widgets in (
-                    ('Flux parameterization', (self.parameter_mode, self.edit_parameters)),
-                    ('Initial heat flux', (self.initial_mode, self.constant_flux, self.edit_initial))):
-                row = QtWidgets.QHBoxLayout()
-                for widget in widgets:
-                    row.addWidget(widget, 1)
-                fields.addRow(title, row)
-            self.parameter_mode.currentIndexChanged.connect(self.parameter_changed)
-            self.initial_mode.currentIndexChanged.connect(self.update_flux_controls)
-            self.edit_parameters.clicked.connect(lambda: self.open_flux_editor(True))
-            self.edit_initial.clicked.connect(lambda: self.open_flux_editor(False))
+            self.flux_settings = self.default_flux_settings()
+            self.edit_parameters = QtWidgets.QPushButton('Edit parameterization…')
+            fields.addRow(self.edit_parameters)
+            self.edit_parameters.clicked.connect(self.open_flux_editor)
         self.source_choice = FolderChoice('Load a data folder first')
         self.source_choice.currentIndexChanged.connect(self.source_changed)
         fields.addRow('Input data', self.source_choice)
@@ -367,10 +350,11 @@ class ModePage(QtWidgets.QWidget):
         values = {key:editor.currentText() if isinstance(editor, QtWidgets.QComboBox) else editor.text()
                 for key,editor in self.editors.items()}
         if self.inverse:
-            values['parameterization'] = self.parameter_mode.currentData()
-            values['initial-approximation'] = self.initial_mode.currentData()
-            if values['initial-approximation'] == 'constant':
-                values['initial-q'] = self.constant_flux.text()
+            settings = self.flux_settings
+            values['parameterization'] = 'manual' if settings['custom_mode'] else 'default'
+            values['initial-approximation'] = 'manual' if settings['manual_mode'] else 'constant'
+            if not settings['manual_mode']:
+                values['initial-q'] = settings['constant']
         return values
 
     def add_directory(self, directory):
@@ -420,30 +404,19 @@ class ModePage(QtWidgets.QWidget):
                 self.flux_source = self.active
                 self.age_task = None
                 self.ages = ()
-                self.custom_knots = self.manual_knots = None
+                self.flux_settings = self.default_flux_settings()
             self.update_flux_controls()
 
-    def parameter_changed(self):
-        self.manual_knots = None
-        self.update_flux_controls()
+    def default_flux_settings(self):
+        return dict(custom_mode=False, manual_mode=False, custom=None, manual={},
+                    constant=self.format_value(self.defaults['initial-q']))
 
-    def update_flux_controls(self, _index=None, *, load=True):
-        custom = self.parameter_mode.currentData() == 'manual'
-        manual = self.initial_mode.currentData() == 'manual'
-        available = self.active is not None and not self.running
-        self.parameter_mode.setEnabled(available)
-        self.initial_mode.setEnabled(available)
-        self.constant_flux.setVisible(not manual)
-        self.constant_flux.setEnabled(available and not manual)
-        self.edit_initial.setVisible(manual)
-        if load and available and (custom or manual) and not self.ages and self.age_task is None:
-            self.load_flux_ages()
+    def update_flux_controls(self):
         loading = self.age_task is not None
-        self.edit_initial.setEnabled(available and manual and not loading)
-        self.edit_parameters.setEnabled(available and custom and not loading)
-        self.edit_initial.setText('Reading ages…' if loading and manual else 'Edit flux…')
-        self.edit_parameters.setText('Reading ages…' if loading and custom else 'Edit knots…')
-        self.start_button.setEnabled(available and not (loading and (custom or manual)))
+        available = self.active is not None and not self.running
+        self.edit_parameters.setEnabled(available and not loading)
+        self.edit_parameters.setText('Reading ages…' if loading else 'Edit parameterization…')
+        self.start_button.setEnabled(available and not loading)
 
     def load_flux_ages(self):
         source = self.active
@@ -461,45 +434,35 @@ class ModePage(QtWidgets.QWidget):
                 self.age_task = None
                 self.ages = ages
                 self.update_flux_controls()
+                if self.isVisible():
+                    self.open_flux_editor()
         def failed(error):
             if self.age_task is task:
                 self.age_task = None
                 self.append_log(str(error))
-                self.update_flux_controls(load=False)
+                self.update_flux_controls()
         task.signals.result.connect(done)
         task.signals.error.connect(failed)
         QtCore.QThreadPool.globalInstance().start(task)
 
-    def base_knots(self):
-        if not self.ages:
-            self.update_flux_controls()
-            raise ValueError('Reading configuration ages from Depth.xlsx…')
-        if self.parameter_mode.currentData() == 'manual':
-            return self.custom_knots or ((self.ages[0], 75.), (self.ages[-1], 75.))
-        return tuple((age, 75.) for age in self.ages)
-
-    def open_flux_editor(self, edit_ages):
+    def open_flux_editor(self):
         from flux_editor import FluxDialog
-        try:
-            base = self.base_knots()
-        except ValueError as error:
-            self.append_log(str(error))
+        if not self.ages:
+            self.load_flux_ages()
+            self.update_flux_controls()
             return
-        dialog = FluxDialog(base if edit_ages else self.manual_knots or base, edit_ages, self)
+        dialog = FluxDialog(self.ages, self.flux_settings, self)
         if dialog.exec_() == QtWidgets.QDialog.Accepted:
-            if edit_ages:
-                if dialog.knots() != base:
-                    self.manual_knots = None
-                self.custom_knots = dialog.knots()
-            else:
-                self.manual_knots = dialog.knots()
+            self.flux_settings = dialog.settings()
 
     def initial_knots(self):
-        if self.initial_mode.currentData() == 'manual':
-            return self.manual_knots or self.base_knots()
-        if self.parameter_mode.currentData() == 'manual':
-            return tuple((age, float(self.constant_flux.text())) for age, _ in self.base_knots())
-        return None
+        settings = self.flux_settings
+        if not (settings['manual_mode'] or settings['custom_mode']):
+            return None
+        base = settings['custom'] if settings['custom_mode'] else tuple((age, 75.) for age in self.ages)
+        if settings['manual_mode']:
+            return settings['manual'].get(settings['custom_mode'], base)
+        return tuple((age, float(settings['constant'])) for age, _ in base)
 
     def select_item(self, item, _previous):
         if item is not None and not self.running:

@@ -8,12 +8,15 @@ from inverse_pipeline import validate_knots
 
 class FluxPlot(pg.PlotWidget):
     changed = QtCore.pyqtSignal()
+    selected = QtCore.pyqtSignal(int)
 
     def __init__(self, knots, edit_ages):
         super().__init__()
         self.ages, self.flux = np.array(knots, dtype=float).T.copy()
         self.edit_ages = edit_ages
         self.drag_index = None
+        self.selected_index = -1
+        self.edit_values = True
         self.setMenuEnabled(False)
         self.setMouseEnabled(x=False, y=False)
         self.hideButtons()
@@ -23,10 +26,21 @@ class FluxPlot(pg.PlotWidget):
         self.setRange(xRange=(self.ages[-1], self.ages[0]), yRange=(50, 100), padding=.05)
         self.curve = self.plot(pen='#bbbbbb', symbol='o', symbolSize=9,
                                symbolPen=None, symbolBrush='#65cc89')
+        self.ring = self.plot(pen=None, symbol='o', symbolSize=16,
+                              symbolPen=pg.mkPen('#51c6ff', width=2), symbolBrush=pg.mkBrush(0, 0, 0, 0))
         self.redraw()
+
+    def highlight(self, index):
+        self.selected_index = index
+        self.ring.setData(self.ages[index:index+1], self.flux[index:index+1])
+
+    def select(self, index):
+        self.highlight(index)
+        self.selected.emit(index)
 
     def redraw(self):
         self.curve.setData(self.ages, self.flux)
+        self.highlight(self.selected_index)
         self.changed.emit()
 
     def mousePressEvent(self, event):
@@ -43,10 +57,14 @@ class FluxPlot(pg.PlotWidget):
             if hit and self.edit_ages and 0 < index < len(self.ages) - 1:
                 self.ages = np.delete(self.ages, index)
                 self.flux = np.delete(self.flux, index)
+                self.selected_index = -1
                 self.redraw()
+                self.select(-1)
         elif event.button() == QtCore.Qt.LeftButton:
             if hit:
-                self.drag_index = index
+                self.select(index)
+                if self.edit_values:
+                    self.drag_index = index
             elif self.edit_ages and self.ages[-1] < point.x() < self.ages[0]:
                 index = np.searchsorted(-self.ages, -point.x())
                 if self.ages[index] != point.x():
@@ -54,6 +72,7 @@ class FluxPlot(pg.PlotWidget):
                     self.flux = np.insert(self.flux, index, point.y())
                     self.drag_index = index
                     self.redraw()
+                    self.select(index)
         event.accept()
 
     def mouseMoveEvent(self, event):
@@ -76,33 +95,159 @@ class FluxPlot(pg.PlotWidget):
 
 
 class FluxDialog(QtWidgets.QDialog):
-    def __init__(self, knots, edit_ages, parent):
+    def __init__(self, ages, settings, parent):
         super().__init__(parent)
-        self.setWindowTitle('Flux parameterization' if edit_ages else 'Initial heat flux')
-        self.resize(720, 440)
+        self.setWindowTitle('Edit parameterization')
+        self.resize(1050, 460)
+        self.ages = ages
+        self.custom = settings['custom'] or ((ages[0], 75.), (ages[-1], 75.))
+        self.manual = dict(settings['manual'])
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(QtWidgets.QLabel(
-            'Click to add a knot, drag to move it, right-click to remove it. Endpoint ages are fixed.'
-            if edit_ages else 'Drag knots vertically to set the initial heat flux.'))
-        self.plot = FluxPlot(knots, edit_ages)
-        layout.addWidget(self.plot)
+        panels = QtWidgets.QHBoxLayout()
+        layout.addLayout(panels, 1)
+        sidebar = QtWidgets.QVBoxLayout()
+        panels.addLayout(sidebar)
+        sidebar.addWidget(QtWidgets.QLabel('Knots'))
+        self.nodes = QtWidgets.QListWidget()
+        self.nodes.setMaximumWidth(175)
+        self.nodes.setStyleSheet('QListWidget::item:selected { border: 1px solid #51c6ff; color: white; }')
+        sidebar.addWidget(self.nodes)
+        self.coordinates = {}
+        self.hints = {}
+        self.parameter_mode = QtWidgets.QComboBox()
+        self.parameter_mode.addItems(['Configuration ages', 'Custom knots'])
+        self.parameter_mode.setCurrentIndex(int(settings['custom_mode']))
+        self.initial_mode = QtWidgets.QComboBox()
+        self.initial_mode.addItems(['Constant', 'Manual curve'])
+        self.initial_mode.setCurrentIndex(int(settings['manual_mode']))
+        self.constant = QtWidgets.QLineEdit(settings['constant'])
+        self.left = FluxPlot(self.custom, True)
+        self.right = FluxPlot(self.custom, False)
+        for title, mode, plot, hint in (
+                ('Flux parameterization', self.parameter_mode, self.left,
+                 'Click to select. In custom mode, click to add or right-click to remove.'),
+                ('Initial heat flux', self.initial_mode, self.right,
+                 'In manual mode, drag a knot vertically to set its flux.')):
+            panel = QtWidgets.QVBoxLayout()
+            panels.addLayout(panel, 1)
+
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(QtWidgets.QLabel(title))
+            row.addWidget(mode, 1)
+            if plot is self.right:
+                row.addWidget(self.constant, 1)
+            panel.addLayout(row)
+            label = QtWidgets.QLabel(hint)
+            label.setWordWrap(True)
+            self.hints[plot] = label
+            panel.addWidget(label)
+            panel.addWidget(plot, 1)
+            self.coordinates[plot] = QtWidgets.QLabel()
+            panel.addWidget(self.coordinates[plot])
+            if plot is self.right:
+                self.right_spacer = QtWidgets.QWidget()
+                panel.addWidget(self.right_spacer, 1)
         self.message = QtWidgets.QLabel()
         layout.addWidget(self.message)
         self.buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel)
         layout.addWidget(self.buttons)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
-        self.plot.changed.connect(self.validate)
+        self.left.selected.connect(self.select_node)
+        self.right.selected.connect(self.select_node)
+        self.nodes.currentRowChanged.connect(self.select_node)
+        self.left.changed.connect(self.update_right)
+        self.right.changed.connect(self.right_edited)
+        self.parameter_mode.currentIndexChanged.connect(self.update_left)
+        self.initial_mode.currentIndexChanged.connect(self.update_right)
+        self.constant.textChanged.connect(self.update_right)
+        self.update_left()
+
+    def update_left(self):
+        custom = bool(self.parameter_mode.currentIndex())
+        knots = self.custom if custom else tuple((age, 75.) for age in self.ages)
+        self.left.ages, self.left.flux = np.array(knots).T.copy()
+        self.left.edit_values = self.left.edit_ages = custom
+        self.left.select(-1)
+        self.left.redraw()
+
+    def update_right(self):
+        custom = bool(self.parameter_mode.currentIndex())
+        ages = self.left.ages
+        if custom:
+            self.custom = tuple(zip(ages.tolist(), self.left.flux.tolist()))
+        manual_mode = bool(self.initial_mode.currentIndex())
+        self.constant.setVisible(not manual_mode)
+        self.right.setVisible(manual_mode)
+        self.right_spacer.setVisible(not manual_mode)
+        self.coordinates[self.right].setVisible(manual_mode)
+        self.hints[self.right].setVisible(manual_mode)
+        self.hints[self.left].setVisible(custom)
+        self.right.edit_values = manual_mode
+        self.right.ages = ages.copy()
+        saved = self.manual.get(custom)
+        if saved:
+            old_ages, old_flux = np.asarray(saved).T
+            if len(ages) == len(old_ages):
+                manual_flux = old_flux
+            else:
+                manual_flux = np.interp(ages, old_ages[::-1], old_flux[::-1])
+            # Keep the manual draft on the current knots even while Constant is shown.
+            self.manual[custom] = tuple(zip(ages.tolist(), manual_flux.tolist()))
+        else:
+            manual_flux = self.left.flux
+        if manual_mode:
+            self.right.flux = manual_flux.copy()
+        else:
+            try:
+                value = float(self.constant.text())
+            except ValueError:
+                value = float('nan')
+            self.right.flux = np.full(len(ages), value)
+        with QtCore.QSignalBlocker(self.right):
+            self.right.redraw()
+        if self.nodes.count() != len(ages):
+            with QtCore.QSignalBlocker(self.nodes):
+                self.nodes.clear()
+                self.nodes.addItems(['Left boundary', *(f'Knot {i}' for i in range(1, len(ages)-1)), 'Right boundary'])
+        self.select_node(self.left.selected_index)
+        self.validate()
+
+    def select_node(self, index):
+        with QtCore.QSignalBlocker(self.nodes):
+            self.nodes.setCurrentRow(index)
+        for plot in (self.left, self.right):
+            plot.highlight(index)
+            label = self.coordinates[plot]
+            if 0 <= index < len(plot.ages):
+                label.setText(f'Flux: {plot.flux[index]:.8g} mW/m²\nAge: {plot.ages[index]:.8g} Ma')
+            else:
+                label.clear()
+
+    @staticmethod
+    def curve(plot):
+        return tuple(zip(plot.ages.tolist(), plot.flux.tolist()))
+
+    def right_edited(self):
+        self.manual[bool(self.parameter_mode.currentIndex())] = self.curve(self.right)
+        self.select_node(self.right.selected_index)
         self.validate()
 
     def validate(self):
         try:
-            validate_knots(self.plot.ages, self.plot.flux)
+            validate_knots(self.right.ages, self.right.flux)
             error = ''
         except ValueError as exc:
             error = str(exc)
-        self.message.setText(error or f'{len(self.plot.ages)} knots')
+        self.message.setText(error or f'{len(self.right.ages)} knots')
         self.buttons.button(QtWidgets.QDialogButtonBox.Save).setEnabled(not error)
+        return not error
 
-    def knots(self):
-        return tuple(zip(self.plot.ages.tolist(), self.plot.flux.tolist()))
+    def accept(self):
+        if self.validate():
+            super().accept()
+
+    def settings(self):
+        return dict(custom_mode=bool(self.parameter_mode.currentIndex()),
+                    manual_mode=bool(self.initial_mode.currentIndex()), constant=self.constant.text(),
+                    custom=self.custom, manual=self.manual)
