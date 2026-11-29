@@ -38,25 +38,12 @@ struct [[nodiscard]] NonlinearSolveResult {
 
 class NonlinearSolver {
 public:
-    NonlinearSolver();
-
-    void set_linear_solver(LinearSolverOptions options);
-
-    const LinearSolverOptions& linear_options() const noexcept {
-        return linear_options_;
-    }
-
-    LinearSolverType linear_solver_type() const noexcept {
-        return linear_solver_->type();
-    }
+    explicit NonlinearSolver(LinearSolverOptions options);
 
     NonlinearSolveResult solve(const NonlinearSystem& system, Eigen::VectorXd& x,
                                const NonlinearSolveRequest& request,
                                const LinearSolveRequest& linear_request);
 
 private:
-    static std::unique_ptr<LinearSolver> make_linear_solver(LinearSolverOptions options);
-
-    LinearSolverOptions linear_options_{};
     std::unique_ptr<LinearSolver> linear_solver_;
 };

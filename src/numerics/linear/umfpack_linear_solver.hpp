@@ -4,8 +4,6 @@
 
 class UmfpackLinearSolver final : public LinearSolver {
 public:
-    UmfpackLinearSolver() noexcept : LinearSolver(LinearSolverType::direct) {}
-
     Matrix make_matrix() const override {
         return CscMatrix{};
     }

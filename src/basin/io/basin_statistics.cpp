@@ -43,7 +43,7 @@ void write_forward_stages(const BasinTimings& t, const auto& row, int depth) {
     row(depth + 2, "Matrix", nonlinear.assembly.matrix_s);
     row(depth + 1, "Linear solve", nonlinear.linear_s);
     if (linear.pc_updates > 0) {
-        row(depth + 2, "ILU setup", linear.setup_s);
+        row(depth + 2, "Preconditioner setup", linear.setup_s);
         row(depth + 2, "Krylov iterations", linear.solve_s);
         row(depth + 2, "Other", std::max(0.0, nonlinear.linear_s - linear.setup_s - linear.solve_s));
     }
@@ -131,7 +131,7 @@ void write_basin_statistics(std::ostream& output, const BasinForwardResult& resu
     output << "\nTotal timesteps: " << result.timesteps
            << "; nonlinear iterations: " << result.nonlinear_iterations
            << "; linear iterations: " << result.linear_iterations
-           << "; ILU setups: " << t.nonlinear.linear.pc_updates << '\n';
+           << "; preconditioner setups: " << t.nonlinear.linear.pc_updates << '\n';
     output << "Average nonlinear iterations per timestep: "
            << (result.timesteps > 0
                    ? static_cast<double>(result.nonlinear_iterations) / result.timesteps
@@ -189,7 +189,7 @@ void write_basin_inverse_statistics(std::ostream& output, const BasinInverseTimi
                << (i == 0 ? " evaluations without Jacobian" : " evaluations with Jacobian")
                << ": timesteps=" << stats.timesteps << ", Picard=" << stats.nonlinear_iterations
                << ", FGMRES=" << stats.linear_iterations
-               << ", ILU setups=" << stats.timings.nonlinear.linear.pc_updates << '\n';
+               << ", preconditioner setups=" << stats.timings.nonlinear.linear.pc_updates << '\n';
         if (stats.timings.ddm.factorizations > 0)
             output << "Time-stepping DDM factorizations: " << stats.timings.ddm.factorizations
                    << "; right-hand sides: " << stats.timings.ddm.rhs << '\n';

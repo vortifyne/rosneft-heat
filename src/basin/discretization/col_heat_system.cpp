@@ -14,9 +14,6 @@ ColHeatSystem::ColHeatSystem(const ColGrid& grid, std::span<const double> lambda
         (!rho_c.empty() && rho_c.size() != grid.cells.size())) {
         throw std::invalid_argument("Nonmatching-column field sizes do not match the grid");
     }
-    if (!bc_.T_surf || !bc_.q_basal) {
-        throw std::invalid_argument("Nonmatching-column boundary functions must be set");
-    }
     prepare_faces();
 }
 
@@ -27,9 +24,6 @@ ColHeatSystem::ColHeatSystem(const ColGrid& grid, std::span<const double> phi,
       A_(grid.cells.size()), rho_c_(grid.cells.size()), bc_(std::move(bc)) {
     if (phi.size() != grid.cells.size() || lithotypes.size() != grid.cells.size()) {
         throw std::invalid_argument("Nonmatching-column material sizes do not match the grid");
-    }
-    if (!bc_.T_surf || !bc_.q_basal) {
-        throw std::invalid_argument("Nonmatching-column boundary functions must be set");
     }
     prepare_faces();
 }
@@ -49,11 +43,10 @@ Eigen::MatrixXd ColHeatSystem::horizontal_face_sensitivities(const Eigen::Vector
     return ::horizontal_face_sensitivities(*grid_, lambda_, cell_S, dq_deta);
 }
 
-Eigen::Index ColHeatSystem::size() const noexcept {
-    return static_cast<Eigen::Index>(grid_->cells.size());
-}
-
 void ColHeatSystem::prepare_faces() {
+    if (!bc_.T_surf || !bc_.q_basal)
+        throw std::invalid_argument("Nonmatching-column boundary functions must be set");
+
     areas_.reserve(grid_->cells.size());
     for (const auto& cell : grid_->cells)
         areas_.push_back(cell.area());

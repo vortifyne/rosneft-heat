@@ -14,6 +14,7 @@ struct ColGrid;
 
 // Rows are target locations and columns are source locations. P*T and P*S use the same weights.
 using ColTransferOperator = Eigen::SparseMatrix<double, Eigen::RowMajor>;
+// Cell-centred interpolation: linear in z, then in x, with linear extrapolation.
 [[nodiscard]] ColTransferOperator temperature_transfer(const ColGrid& source, const ColGrid& target,
                                                        int prescribed_layer_id = -1);
 [[nodiscard]] ColTransferOperator maturity_transfer(const ColGrid& source, const ColGrid& target,
@@ -25,12 +26,6 @@ using ColTransferOperator = Eigen::SparseMatrix<double, Eigen::RowMajor>;
 [[nodiscard]] Eigen::MatrixXd apply_maturity_transfer(const ColTransferOperator& P,
                                                       const Eigen::MatrixXd& Z,
                                                       std::size_t reactions);
-
-// Cell-centred interpolation: linear in z in each source column, then in x.
-// Temperature is linearly extrapolated beyond the outer source centres.
-[[nodiscard]] Eigen::VectorXd interpolate_temperature(const ColGrid& old_grid,
-                                                      const ColGrid& new_grid,
-                                                      const Eigen::VectorXd& old_T);
 
 // I[node * reaction_count + reaction] uses layer-local maturity nodes. Endpoints
 // transfer by layer side, while interiors interpolate in depth within the same

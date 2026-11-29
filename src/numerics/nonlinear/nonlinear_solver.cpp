@@ -1,7 +1,6 @@
 #include "numerics/nonlinear/nonlinear_solver.hpp"
 
 #include "numerics/linear/fgmres.hpp"
-#include "numerics/linear/petsc_preconditioner.hpp"
 #include "numerics/linear/tdma_linear_solver.hpp"
 #include "numerics/linear/umfpack_linear_solver.hpp"
 
@@ -10,14 +9,24 @@
 #include <stdexcept>
 #include <utility>
 
-NonlinearSolver::NonlinearSolver() : linear_solver_(make_linear_solver(linear_options_)) {}
+namespace {
 
-void NonlinearSolver::set_linear_solver(LinearSolverOptions options) {
-    if (options == linear_options_)
-        return;
-    linear_solver_ = make_linear_solver(options);
-    linear_options_ = options;
+std::unique_ptr<LinearSolver> make_linear_solver(LinearSolverOptions options) {
+    switch (options.method) {
+    case LinearMethod::fgmres:
+        return std::make_unique<FGMRES>(options.preconditioner, options.ilu_level);
+    case LinearMethod::tdma:
+        return std::make_unique<TdmaLinearSolver>();
+    case LinearMethod::lu:
+        return std::make_unique<UmfpackLinearSolver>();
+    }
+    throw std::invalid_argument("Unknown linear method");
 }
+
+} // namespace
+
+NonlinearSolver::NonlinearSolver(LinearSolverOptions options)
+    : linear_solver_(make_linear_solver(options)) {}
 
 NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Eigen::VectorXd& x,
                                             const NonlinearSolveRequest& request,
@@ -105,16 +114,4 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Eigen
     }
 
     return finish(NonlinearSolveStatus::maxiter, request.maxiter, r.norm());
-}
-
-std::unique_ptr<LinearSolver> NonlinearSolver::make_linear_solver(LinearSolverOptions options) {
-    switch (options.method) {
-    case LinearMethod::fgmres:
-        return std::make_unique<FGMRES>(std::make_unique<PetscPreconditioner>(options.ilu_level));
-    case LinearMethod::tdma:
-        return std::make_unique<TdmaLinearSolver>();
-    case LinearMethod::lu:
-        return std::make_unique<UmfpackLinearSolver>();
-    }
-    throw std::invalid_argument("Unknown linear method");
 }

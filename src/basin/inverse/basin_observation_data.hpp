@@ -17,10 +17,10 @@ struct BasinObservation {
     double error; // Absolute error bound, in the same units.
 };
 
-class BasinHeatObservationData {
+class BasinObservationData {
 public:
-    explicit BasinHeatObservationData(std::vector<BasinObservation> points);
-    static BasinHeatObservationData read(const std::filesystem::path& path);
+    explicit BasinObservationData(std::vector<BasinObservation> points);
+    static BasinObservationData read(const std::filesystem::path& path);
 
     [[nodiscard]] Eigen::Index size() const noexcept;
     [[nodiscard]] std::span<const BasinObservation> points() const noexcept;

@@ -7,8 +7,8 @@
 
 // The space supplies the 2D knot ages and the constant 1D starting flux (W/m²).
 [[nodiscard]] Eigen::VectorXd fit_initial_flux_1d(const BasinForwardSolver1D& section,
-                                                  const BasinHeatParameterSpace& space,
-                                                  const BasinHeatObservationData& observations,
+                                                  const BasinParameterSpace& space,
+                                                  const BasinObservationData& observations,
                                                   std::span<const std::string> wells,
                                                   const LeastSquaresSolveRequest& options,
                                                   std::ostream& log, double regularization = 0.0);

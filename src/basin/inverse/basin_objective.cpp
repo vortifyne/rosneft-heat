@@ -30,7 +30,7 @@ double fraction(double value, double first, double second) {
 
 } // namespace
 
-BasinObjective::BasinObjective(BasinForwardSolver forward, BasinHeatObservationData observations)
+BasinObjective::BasinObjective(BasinForwardSolver forward, BasinObservationData observations)
     : forward_(std::move(forward)), observations_(std::move(observations)) {
     forward_.set_intermediate_snapshots(false);
     const auto& grid = forward_.final_grid();
@@ -123,11 +123,11 @@ BasinObjective::BasinObjective(BasinForwardSolver forward, BasinHeatObservationD
     }
 }
 
-const BasinHeatParameterSpace& BasinObjective::parameter_space() const noexcept {
+const BasinParameterSpace& BasinObjective::parameter_space() const noexcept {
     return forward_.parameter_space();
 }
 
-const BasinHeatObservationData& BasinObjective::observations() const noexcept {
+const BasinObservationData& BasinObjective::observations() const noexcept {
     return observations_;
 }
 
@@ -145,8 +145,6 @@ LeastSquaresEvaluation BasinObjective::evaluate(const Eigen::VectorXd& eta, doub
     auto& stats = evaluations_[jacobian != nullptr];
     forward_.set_parameters(parameter_space().to_physical(eta));
     Eigen::VectorXd residuals = forward_.solve_at_wells(interpolation_, jacobian, &eta, &stats.forward);
-    if (jacobian && jacobian->cols() != eta.size())
-        throw std::runtime_error("Unexpected basin Jacobian column count");
     auto evaluation = observations_.evaluate_predictions(std::move(residuals), tolerance, jacobian);
     parameter_space().append_gradient_penalty(regularization, eta, evaluation.residuals, jacobian);
     ++stats.count;

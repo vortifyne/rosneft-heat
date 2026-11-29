@@ -1,19 +1,15 @@
 #pragma once
 
 #include "numerics/linear/linear_solver.hpp"
-#include "numerics/linear/preconditioner.hpp"
-
-#include <memory>
-#include <utility>
+#include "numerics/linear/petsc_preconditioner.hpp"
 
 class FGMRES final : public LinearSolver {
 public:
-    explicit FGMRES(std::unique_ptr<Preconditioner> pc = nullptr) noexcept
-        : LinearSolver(LinearSolverType::iterative), pc_(std::move(pc)) {}
+    FGMRES(PreconditionerType type, int ilu_level) : pc_(type, ilu_level) {}
 
     LinearSolveResult solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                             const LinearSolveRequest& request) override;
 
 private:
-    std::unique_ptr<Preconditioner> pc_;
+    PetscPreconditioner pc_;
 };

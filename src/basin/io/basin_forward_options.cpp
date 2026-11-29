@@ -48,7 +48,12 @@ void set_basin_forward_option(BasinForwardSettings& settings, std::string_view o
         settings.linear.restart = integer(value, 1);
     else if (option == "--ilu-level")
         settings.linear_solver.ilu_level = integer(value, 0);
-    else if (option == "--pc-reuse") {
+    else if (option == "--pc") {
+        if (value != "ilu" && value != "gamg")
+            throw std::invalid_argument("Expected --pc ilu or gamg");
+        settings.linear_solver.preconditioner =
+            value == "gamg" ? PreconditionerType::gamg : PreconditionerType::ilu;
+    } else if (option == "--pc-reuse") {
         if (value != "none" && value != "step")
             throw std::invalid_argument("Expected --pc-reuse none or step");
         settings.nonlinear.reuse_preconditioner = value == "step";
@@ -77,6 +82,8 @@ void write_basin_forward_settings(std::ostream& output, const BasinForwardSettin
            << "min_height=" << settings.dz_min << '\n'
            << "fgmres_restart=" << settings.linear.restart << '\n'
            << "ilu_level=" << settings.linear_solver.ilu_level << '\n'
+           << "pc=" << (settings.linear_solver.preconditioner == PreconditionerType::gamg
+                              ? "gamg" : "ilu") << '\n'
            << "pc_reuse=" << (settings.nonlinear.reuse_preconditioner ? "step" : "none") << '\n'
            << "linear_rtol=" << settings.linear.rtol << '\n'
            << "linear_atol=" << settings.linear.atol << '\n'

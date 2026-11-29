@@ -13,8 +13,7 @@ TEST(HeatSystem1D, SolvesSteadyAndBdf1BalancesOnUnequalIntervals) {
     const std::array phi{1., 1.};
     const std::array materials{&solid, &solid};
     HeatSystem1D system(faces, phi, materials, {k, 1., 1.}, surface, k);
-    NonlinearSolver solver;
-    solver.set_linear_solver({.method = LinearMethod::tdma});
+    NonlinearSolver solver({.method = LinearMethod::tdma});
 
     const Eigen::VectorXd initial = Eigen::VectorXd::Constant(2, surface);
     Eigen::VectorXd steady = initial;

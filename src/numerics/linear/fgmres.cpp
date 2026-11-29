@@ -8,7 +8,7 @@
 namespace {
 
 struct HessenbergQR {
-    explicit HessenbergQR(int m) : H(m + 1, m), cosine(m), sine(m), rhs(m + 1) {}
+    explicit HessenbergQR(Eigen::Index m) : H(m + 1, m), cosine(m), sine(m), rhs(m + 1) {}
 
     double rotate_column(int j) {
         auto h = H.col(j);
@@ -46,7 +46,8 @@ LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen
                                 const LinearSolveRequest& request) {
     const auto n = b.size();
     const auto* csr = std::get_if<CsrMatrix>(&A);
-    if (n == 0 || !csr || csr->rows() != n || csr->cols() != n || x.size() != n || !x.allFinite() ||
+    if (n == 0 || !csr || !csr->isCompressed() || csr->rows() != n || csr->cols() != n ||
+        x.size() != n || !x.allFinite() ||
         request.maxiter < 0 || request.restart <= 0 || !std::isfinite(request.rtol) ||
         request.rtol < 0 || !std::isfinite(request.atol) || request.atol < 0) {
         return {LinearSolveStatus::invalid_input, 0, std::numeric_limits<double>::infinity()};
@@ -58,17 +59,17 @@ LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen
     double beta = residual.norm();
     const double tolerance = std::max(request.atol, request.rtol * b.norm());
 
-    const int m = static_cast<int>(std::min<decltype(n)>({request.restart, n, request.maxiter}));
+    const auto m = std::min<decltype(n)>({request.restart, n, request.maxiter});
     Eigen::MatrixXd V(n, m + 1), Z(n, m);
     HessenbergQR qr(m);
     auto& H = qr.H;
     Eigen::VectorXd w(n);
 
     LinearTimings timings;
-    if (pc_ && request.update_preconditioner && beta > tolerance && m > 0) {
+    if (request.update_preconditioner && beta > tolerance && m > 0) {
         const auto start = Clock::now();
         try {
-            pc_->setup(matrix);
+            pc_.setup(matrix);
         } catch (const std::runtime_error&) {
             timings.setup_s = elapsed_seconds(start);
             return {LinearSolveStatus::factorization_failed, 0, beta, timings};
@@ -84,15 +85,11 @@ LinearSolveResult FGMRES::solve(const Matrix& A, const Eigen::VectorXd& b, Eigen
         int k = 0;
         for (int j = 0; j < m && iterations < request.maxiter; ++j) {
             ++iterations;
-            if (pc_) {
-                try {
-                    pc_->apply(matrix, V.col(j), Z.col(j));
-                } catch (const std::runtime_error&) {
-                    timings.solve_s = elapsed_seconds(start);
-                    return {LinearSolveStatus::factorization_failed, iterations, beta, timings};
-                }
-            } else {
-                Z.col(j) = V.col(j);
+            try {
+                pc_.apply(V.col(j), Z.col(j));
+            } catch (const std::runtime_error&) {
+                timings.solve_s = elapsed_seconds(start);
+                return {LinearSolveStatus::factorization_failed, iterations, beta, timings};
             }
             w = matrix * Z.col(j);
 

@@ -1,8 +1,8 @@
 #pragma once
 
 #include "basin/forward/basin_forward_settings.hpp"
-#include "basin/inverse/basin_heat_observation_data.hpp"
-#include "basin/inverse/basin_heat_parameter_space.hpp"
+#include "basin/inverse/basin_observation_data.hpp"
+#include "basin/inverse/basin_parameter_space.hpp"
 #include "basin/io/basin_input.hpp"
 #include "basin_1d/mesh/section_transfer.hpp"
 
@@ -14,7 +14,7 @@ public:
     }
     // Projected observations in input order; optional raw d(T, Ro)/d(eta), before weighting.
     [[nodiscard]] Eigen::VectorXd solve_at_wells(std::span<const BasinObservation> observations,
-                                                 const BasinHeatParameterSpace& space,
+                                                 const BasinParameterSpace& space,
                                                  const Eigen::VectorXd& eta,
                                                  Eigen::MatrixXd* jacobian = nullptr) const;
 

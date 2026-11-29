@@ -65,8 +65,8 @@ target_link_libraries(basin_physics PUBLIC Eigen3::Eigen)
 add_library(basin_data STATIC
   src/basin/basin_problem.cpp
   src/basin/io/basin_input.cpp
-  src/basin/inverse/basin_heat_observation_data.cpp
-  src/basin/inverse/basin_heat_parameter_space.cpp
+  src/basin/inverse/basin_observation_data.cpp
+  src/basin/inverse/basin_parameter_space.cpp
   src/basin/io/basin_parameters.cpp
   src/basin/geometry/basin_geometry.cpp
   src/basin/geometry/basin_geometry_rdp.cpp
@@ -97,14 +97,13 @@ add_library(basin_heat_forward STATIC
   src/basin/io/basin_statistics.cpp
   src/basin/discretization/col_flux.cpp
   src/basin/discretization/col_heat_system.cpp
-  src/basin/postprocessing/energy_rates.cpp
 )
 heat_configure_target(basin_heat_forward)
 target_link_libraries(basin_heat_forward PUBLIC heat_numerics basin_data)
 
 add_library(basin_heat_inverse STATIC
   src/basin/inverse/basin_objective.cpp
-  src/basin/inverse/basin_heat_inverse_solver.cpp
+  src/basin/inverse/basin_inverse_solver.cpp
 )
 heat_configure_target(basin_heat_inverse)
 target_link_libraries(basin_heat_inverse PUBLIC basin_heat_forward heat_opt)
@@ -138,7 +137,7 @@ if(BUILD_TESTING)
     tests/basin/physics/test_thermal_properties.cpp
     tests/basin/io/test_basin_forward_options.cpp
     tests/basin/io/test_basin_statistics.cpp
-    tests/basin/inverse/test_basin_heat_inverse.cpp
+    tests/basin/inverse/test_basin_inverse.cpp
   )
   heat_configure_target(basin_heat_tests)
   target_include_directories(basin_heat_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)

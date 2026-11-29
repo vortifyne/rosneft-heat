@@ -57,17 +57,11 @@ void rebuild_col_faces(ColGrid& result) {
         cell.downward.reset();
     }
     for (std::size_t column = 0; column < result.columns.size(); ++column) {
-        auto& column_cells = result.columns[column];
+        const auto& column_cells = result.columns[column];
         const double right = result.x[column + 1];
         if (column_cells.empty()) {
             throw std::runtime_error("Nonmatching column contains no material");
         }
-        std::sort(column_cells.begin(), column_cells.end(), [&result](const auto a, const auto b) {
-            if (result.cells[a].z_top != result.cells[b].z_top) {
-                return result.cells[a].z_top < result.cells[b].z_top;
-            }
-            return result.cells[a].z_bottom < result.cells[b].z_bottom;
-        });
         const double scale = std::max(1.0, result.cells[column_cells.back()].z_bottom -
                                                result.cells[column_cells.front()].z_top);
         const double tolerance = 1.0e-10 * scale;
@@ -75,8 +69,8 @@ void rebuild_col_faces(ColGrid& result) {
         for (std::size_t row = 1; row < column_cells.size(); ++row) {
             ColCell& upper = result.cells[column_cells[row - 1]];
             ColCell& lower = result.cells[column_cells[row]];
-            if (std::abs(upper.z_bottom - lower.z_top) > tolerance) {
-                throw std::runtime_error("Nonmatching column has a vertical gap or overlap");
+            if (lower.z_top < upper.z_top || std::abs(upper.z_bottom - lower.z_top) > tolerance) {
+                throw std::runtime_error("Column cells must be ordered and joined vertically");
             }
             const double interface = 0.5 * (upper.z_bottom + lower.z_top);
             upper.z_bottom = interface;

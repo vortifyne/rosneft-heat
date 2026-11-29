@@ -7,8 +7,8 @@
 #include <ostream>
 
 Eigen::VectorXd fit_initial_flux_1d(const BasinForwardSolver1D& section,
-                                    const BasinHeatParameterSpace& space,
-                                    const BasinHeatObservationData& observations,
+                                    const BasinParameterSpace& space,
+                                    const BasinObservationData& observations,
                                     std::span<const std::string> wells,
                                     const LeastSquaresSolveRequest& options, std::ostream& log,
                                     double regularization) {
@@ -17,7 +17,7 @@ Eigen::VectorXd fit_initial_flux_1d(const BasinForwardSolver1D& section,
         log << "1D: no observations in section; using constant initial flux for 2D\n";
         return space.values();
     }
-    const BasinHeatObservationData selected(std::move(points));
+    const BasinObservationData selected(std::move(points));
     const BoundedLeastSquaresProblem problem{
         .lower_bounds = space.normalized_lower_bounds(),
         .upper_bounds = space.normalized_upper_bounds(),

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "basin/inverse/basin_heat_observation_data.hpp"
+#include "basin/inverse/basin_observation_data.hpp"
 
 #include <iosfwd>
 

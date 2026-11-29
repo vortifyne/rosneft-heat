@@ -1,4 +1,4 @@
-#include "basin/inverse/basin_heat_observation_data.hpp"
+#include "basin/inverse/basin_observation_data.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
-BasinHeatObservationData::BasinHeatObservationData(std::vector<BasinObservation> points)
+BasinObservationData::BasinObservationData(std::vector<BasinObservation> points)
     : points_(std::move(points)) {
     if (points_.empty())
         throw std::invalid_argument("At least one observation is required");
@@ -23,7 +23,7 @@ BasinHeatObservationData::BasinHeatObservationData(std::vector<BasinObservation>
     reflectance_scale_ = std::sqrt(static_cast<double>(points_.size() - temperatures));
 }
 
-BasinHeatObservationData BasinHeatObservationData::read(const std::filesystem::path& path) {
+BasinObservationData BasinObservationData::read(const std::filesystem::path& path) {
     std::ifstream input(path);
     std::string line;
     if (!std::getline(input, line) || line != "kind,well,x,z,value,error")
@@ -56,22 +56,22 @@ BasinHeatObservationData BasinHeatObservationData::read(const std::filesystem::p
             throw std::runtime_error("Unknown observable: " + kind);
         points.push_back(std::move(point));
     }
-    return BasinHeatObservationData(std::move(points));
+    return BasinObservationData(std::move(points));
 }
 
-Eigen::Index BasinHeatObservationData::size() const noexcept {
+Eigen::Index BasinObservationData::size() const noexcept {
     return static_cast<Eigen::Index>(points_.size());
 }
 
-std::span<const BasinObservation> BasinHeatObservationData::points() const noexcept {
+std::span<const BasinObservation> BasinObservationData::points() const noexcept {
     return points_;
 }
 
-double BasinHeatObservationData::group_scale(BasinObservable kind) const noexcept {
+double BasinObservationData::group_scale(BasinObservable kind) const noexcept {
     return kind == BasinObservable::temperature ? temperature_scale_ : reflectance_scale_;
 }
 
-Eigen::VectorXd BasinHeatObservationData::residuals_in_error_units(Eigen::VectorXd weighted) const {
+Eigen::VectorXd BasinObservationData::residuals_in_error_units(Eigen::VectorXd weighted) const {
     if (weighted.size() < size())
         throw std::invalid_argument("Missing observation residuals");
     weighted.conservativeResize(size());
@@ -83,7 +83,7 @@ Eigen::VectorXd BasinHeatObservationData::residuals_in_error_units(Eigen::Vector
 }
 
 LeastSquaresEvaluation
-BasinHeatObservationData::evaluate_predictions(Eigen::VectorXd residuals, double tolerance,
+BasinObservationData::evaluate_predictions(Eigen::VectorXd residuals, double tolerance,
                                                Eigen::MatrixXd* jacobian) const {
     if (residuals.size() != size() || (jacobian && jacobian->rows() != residuals.size()))
         throw std::runtime_error("Unexpected basin observation or Jacobian dimensions");

@@ -5,6 +5,7 @@
 #include "numerics/nonlinear/nonlinear_system.hpp"
 #include "numerics/time/semi_discrete_system.hpp"
 
+#include <iterator>
 #include <span>
 
 class ColHeatSystem final : public SemiDiscreteSystem, public NonlinearSystem {
@@ -18,7 +19,7 @@ public:
                   std::span<const LithotypeProperties* const> lithotypes, FluidProperties fluid,
                   HeatBoundaryData bc);
 
-    [[nodiscard]] Eigen::Index size() const noexcept;
+    [[nodiscard]] Eigen::Index size() const noexcept { return std::ssize(grid_->cells); }
 
     void assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& r) const override;
     void assemble_matrix(const Eigen::VectorXd& T, Matrix& M) const override;

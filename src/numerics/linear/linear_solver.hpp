@@ -28,9 +28,9 @@ struct [[nodiscard]] LinearSolveResult {
     LinearTimings timings{};
 };
 
-enum class LinearSolverType {
-    direct,
-    iterative,
+enum class PreconditionerType {
+    ilu,
+    gamg
 };
 
 enum class LinearMethod {
@@ -41,17 +41,12 @@ enum class LinearMethod {
 struct LinearSolverOptions {
     LinearMethod method = LinearMethod::lu;
     int ilu_level = 0;
-
-    bool operator==(const LinearSolverOptions&) const = default;
+    PreconditionerType preconditioner = PreconditionerType::ilu;
 };
 
 class LinearSolver {
 public:
     virtual ~LinearSolver() = default;
-
-    LinearSolverType type() const noexcept {
-        return type_;
-    }
 
     virtual Matrix make_matrix() const {
         return CsrMatrix{};
@@ -59,10 +54,4 @@ public:
 
     virtual LinearSolveResult solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                     const LinearSolveRequest& request) = 0;
-
-protected:
-    explicit LinearSolver(LinearSolverType type) noexcept : type_(type) {}
-
-private:
-    LinearSolverType type_;
 };

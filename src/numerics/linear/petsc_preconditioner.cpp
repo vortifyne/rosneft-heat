@@ -5,6 +5,7 @@
 #include <petscpc.h>
 
 #include <algorithm>
+#include <cassert>
 
 using petsc_linear::check;
 using petsc_linear::PetscHandle;
@@ -44,25 +45,26 @@ struct PetscPreconditioner::Impl {
     PetscInt size = 0;
 };
 
-PetscPreconditioner::PetscPreconditioner(int levels) : levels_(levels) {}
+PetscPreconditioner::PetscPreconditioner(PreconditionerType type, int levels)
+    : type_(type), levels_(levels) {}
 PetscPreconditioner::~PetscPreconditioner() = default;
 
 void PetscPreconditioner::setup(const CsrMatrix& A) {
-    if (!A.isCompressed() || A.rows() != A.cols() || A.rows() == 0)
-        throw std::runtime_error("PETSc preconditioner requires a square compressed CSR matrix");
-
-    PetscBool initialized = PETSC_FALSE;
-    check(PetscInitialized(&initialized));
-    if (!initialized)
-        throw std::logic_error("PetscPreconditioner requires an active PETSc session");
-
+    assert(A.isCompressed() && A.rows() == A.cols() && A.rows() > 0);
     try {
         if (!impl_) {
+            PetscBool initialized = PETSC_FALSE;
+            check(PetscInitialized(&initialized));
+            if (!initialized)
+                throw std::logic_error("PetscPreconditioner requires an active PETSc session");
             impl_ = std::make_unique<Impl>();
             check(PCCreate(PETSC_COMM_SELF, impl_->pc.out()));
-            check(PCSetType(impl_->pc.get(), PCILU));
-            check(PCFactorSetLevels(impl_->pc.get(), levels_));
-            check(PCSetErrorIfFailure(impl_->pc.get(), PETSC_TRUE));
+            const auto pc = impl_->pc.get();
+            check(PCSetType(pc, type_ == PreconditionerType::gamg ? PCGAMG : PCILU));
+            if (type_ == PreconditionerType::ilu) {
+                check(PCFactorSetLevels(pc, levels_));
+                check(PCSetErrorIfFailure(pc, PETSC_TRUE));
+            }
         }
         auto& work = *impl_;
         const auto pc = work.pc.get();
@@ -82,14 +84,18 @@ void PetscPreconditioner::setup(const CsrMatrix& A) {
             check(PCSetOperators(pc, work.matrix.get(), work.matrix.get()));
         }
         check(PCSetUp(pc));
+        // GAMG's eigenvalue estimate uses a fixed number of Krylov iterations.
+        PCFailedReason reason = PC_NOERROR;
+        check(PCGetFailedReason(pc, &reason));
+        if (reason != PC_NOERROR)
+            throw std::runtime_error("PETSc preconditioner setup failed");
     } catch (...) {
         impl_.reset();
         throw;
     }
 }
 
-void PetscPreconditioner::apply(const CsrMatrix&, Eigen::Ref<const Eigen::VectorXd> v,
-                                Eigen::Ref<Eigen::VectorXd> z) {
+void PetscPreconditioner::apply(Eigen::Ref<const Eigen::VectorXd> v, Eigen::Ref<Eigen::VectorXd> z) {
     if (!impl_ || v.size() != impl_->size || z.size() != impl_->size)
         throw std::runtime_error("PETSc preconditioner and vector sizes must match");
 
@@ -107,4 +113,10 @@ void PetscPreconditioner::apply(const CsrMatrix&, Eigen::Ref<const Eigen::Vector
     check(applied);
     check(reset_output);
     check(reset_input);
+    if (type_ == PreconditionerType::gamg) {
+        PCFailedReason reason = PC_NOERROR;
+        check(PCGetFailedReason(impl_->pc.get(), &reason));
+        if (reason != PC_NOERROR)
+            throw std::runtime_error("PETSc GAMG application failed");
+    }
 }

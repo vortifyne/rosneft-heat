@@ -5,7 +5,7 @@
 #include <sstream>
 #include <stdexcept>
 
-BasinHeatParameterSpace read_basin_parameters(const std::filesystem::path& path) {
+BasinParameterSpace read_basin_parameters(const std::filesystem::path& path) {
     std::ifstream input(path);
     std::string line;
     if (!std::getline(input, line) ||
@@ -30,7 +30,7 @@ BasinHeatParameterSpace read_basin_parameters(const std::filesystem::path& path)
 }
 
 void write_basin_parameters(const std::filesystem::path& path,
-                            const BasinHeatParameterSpace& space) {
+                            const BasinParameterSpace& space) {
     std::ofstream output(path);
     output << "age_ma,basal_heat_flux_mw_m2\n" << std::setprecision(17);
     for (Eigen::Index i = 0; i < space.values().size(); ++i)

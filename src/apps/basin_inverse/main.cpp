@@ -1,4 +1,4 @@
-#include "basin/inverse/basin_heat_inverse_solver.hpp"
+#include "basin/inverse/basin_inverse_solver.hpp"
 #include "basin/io/basin_forward_options.hpp"
 #include "basin/io/basin_parameters.hpp"
 #include "basin/io/basin_statistics.hpp"
@@ -39,7 +39,7 @@ const char* termination(LeastSquaresStatus status) {
 int main(int argc, char* argv[]) {
     const auto program_start = Clock::now();
     if (argc == 2 && std::string_view(argv[1]) == "--print-defaults") {
-        const BasinHeatInverseSolveRequest request;
+        const BasinInverseSolveRequest request;
         write_basin_forward_settings(std::cout, BasinForwardSettings{});
         std::cout << "method="
                   << (request.method == BasinInverseMethod::gauss_newton ? "gauss-newton"
@@ -65,7 +65,7 @@ int main(int argc, char* argv[]) {
         BasinInverseTimings timings;
         const std::filesystem::path output(argv[2]);
         BasinForwardSettings settings;
-        BasinHeatInverseSolveRequest request;
+        BasinInverseSolveRequest request;
         double initial_flux = default_initial_flux;
         std::optional<double> section_x;
         std::vector<std::string> section_wells;
@@ -124,7 +124,7 @@ int main(int argc, char* argv[]) {
             std::cout << "Reading prepared input data...\n" << std::flush;
             stage_start = Clock::now();
             auto basin_input = BasinInput::read(input);
-            auto observations = BasinHeatObservationData::read(input / "observations.csv");
+            auto observations = BasinObservationData::read(input / "observations.csv");
             timings.input_s = elapsed_seconds(stage_start);
             std::cout << "Prepared input read; building epoch grids...\n" << std::flush;
             std::optional<BasinForwardSolver1D> section;
@@ -157,10 +157,8 @@ int main(int argc, char* argv[]) {
             write_basin_parameters(output / "initial_parameters.csv", forward.parameter_space());
             timings.output_s += elapsed_seconds(stage_start);
             stage_start = Clock::now();
-            BasinHeatInverseSolver solver(
-                BasinObjective(std::move(forward), std::move(observations)));
+            BasinObjective objective(std::move(forward), std::move(observations));
             timings.setup_s += elapsed_seconds(stage_start);
-            auto& objective = solver.objective();
             const auto points = objective.observations().points();
             int temperature_count = 0, reflectance_count = 0;
             for (const auto& point : points) {
@@ -191,9 +189,9 @@ int main(int argc, char* argv[]) {
                         "reflectance_in_tolerance,reflectance_count,elapsed_s\n"
                      << std::setprecision(17);
             stage_start = Clock::now();
-            const Eigen::VectorXd parameters =
-                solver.solve(request, [&](int iteration, int evaluation, const Eigen::VectorXd&,
-                                          const Eigen::VectorXd& r) {
+            const auto result = solve_basin_inverse(
+                objective, request, [&](int iteration, int evaluation, const Eigen::VectorXd&,
+                                        const Eigen::VectorXd& r) {
                     const auto progress_start = Clock::now();
                     const double elapsed = elapsed_seconds(start);
                     const double value = least_squares_objective(r);
@@ -217,7 +215,7 @@ int main(int argc, char* argv[]) {
             timings.optimization_s = elapsed_seconds(stage_start);
             timings.evaluations = objective.evaluation_statistics();
             stage_start = Clock::now();
-            const auto& result = solver.optimization_result();
+            const auto& parameters = result.parameters;
             const auto normalized = objective.residuals_in_error_units(result.residuals);
             const auto [temperature_inside, reflectance_inside] = count_within_errors(normalized);
             auto& final_forward = objective.forward_solver();

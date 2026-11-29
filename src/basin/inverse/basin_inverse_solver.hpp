@@ -10,7 +10,7 @@ enum class BasinInverseMethod {
     gauss_newton
 };
 
-struct BasinHeatInverseSolveRequest {
+struct BasinInverseSolveRequest {
     Eigen::VectorXd initial_parameters; // Basal flux [W/m²], oldest to youngest.
     LeastSquaresSolveRequest optimization{.gatol = 1e-6,
                                           .grtol = 1e-6,
@@ -27,16 +27,7 @@ struct BasinHeatInverseSolveRequest {
 using BasinInverseObserver =
     std::function<void(int, int, const Eigen::VectorXd&, const Eigen::VectorXd&)>;
 
-class BasinHeatInverseSolver {
-public:
-    explicit BasinHeatInverseSolver(BasinObjective objective);
-
-    [[nodiscard]] Eigen::VectorXd solve(const BasinHeatInverseSolveRequest& request,
-                                        const BasinInverseObserver& observe = {});
-    [[nodiscard]] const LeastSquaresSolveResult& optimization_result() const noexcept;
-    [[nodiscard]] BasinObjective& objective() noexcept;
-
-private:
-    BasinObjective objective_;
-    LeastSquaresSolveResult result_{};
-};
+// The returned parameters are basal heat fluxes in W/m².
+[[nodiscard]] LeastSquaresSolveResult solve_basin_inverse(
+    BasinObjective& objective, const BasinInverseSolveRequest& request,
+    const BasinInverseObserver& observe = {});

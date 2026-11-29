@@ -1,19 +1,19 @@
 #pragma once
 
-#include "numerics/linear/preconditioner.hpp"
+#include "numerics/linear/linear_solver.hpp"
 
 #include <memory>
 
-class PetscPreconditioner final : public Preconditioner {
+class PetscPreconditioner {
 public:
-    explicit PetscPreconditioner(int levels = 0);
-    ~PetscPreconditioner() override;
+    PetscPreconditioner(PreconditionerType type, int levels);
+    ~PetscPreconditioner();
 
-    void setup(const CsrMatrix& A) override;
-    void apply(const CsrMatrix& A, Eigen::Ref<const Eigen::VectorXd> v,
-               Eigen::Ref<Eigen::VectorXd> z) override;
+    void setup(const CsrMatrix& A);
+    void apply(Eigen::Ref<const Eigen::VectorXd> v, Eigen::Ref<Eigen::VectorXd> z);
 
 private:
+    PreconditionerType type_;
     int levels_;
     struct Impl;
     std::unique_ptr<Impl> impl_;

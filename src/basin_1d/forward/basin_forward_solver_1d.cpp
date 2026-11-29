@@ -159,19 +159,18 @@ void BasinForwardSolver1D::Stage::update_porosity(std::span<const double> z, dou
 }
 
 Eigen::VectorXd BasinForwardSolver1D::solve_at_wells(std::span<const BasinObservation> observations,
-                                                     const BasinHeatParameterSpace& space,
+                                                     const BasinParameterSpace& space,
                                                      const Eigen::VectorXd& eta,
                                                      Eigen::MatrixXd* jacobian) const {
     const auto& knots = space.ages_ma();
     if (knots.front() != stages_.front().age0 || knots.back() != stages_.back().age1)
         throw std::invalid_argument("Flux knots must span the 1D basin history");
-    BasinHeatParameterSpace history(knots, space.to_physical(eta));
+    BasinParameterSpace history(knots, space.to_physical(eta));
     Eigen::VectorXd dq;
     const auto flux = [&](double age) {
         return jacobian ? space.at(age, eta, dq) : history.at(age);
     };
-    NonlinearSolver temperature_solver;
-    temperature_solver.set_linear_solver({.method = LinearMethod::tdma});
+    NonlinearSolver temperature_solver({.method = LinearMethod::tdma});
     Fields state;
     for (std::size_t index = 0; index < stages_.size(); ++index) {
         const auto& stage = stages_[index];

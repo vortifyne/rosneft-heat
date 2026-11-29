@@ -151,6 +151,17 @@ double ConductiveFace::basal_derivative() const noexcept {
     return slope;
 }
 
+namespace {
+
+double lower_temperature_weight(const ColCell& upper, const ColCell& lower,
+                                std::span<const double> lambda) {
+    const double ra = 0.5 * upper.height() / lambda[upper.index];
+    const double rb = 0.5 * lower.height() / lambda[lower.index];
+    return ra / (ra + rb);
+}
+
+} // namespace
+
 void interpolate_horizontal_temperature(const ColGrid& grid, std::span<const double> T,
                                         std::span<const double> lambda, const HeatBoundaryData& bc,
                                         std::span<double> node_T) {
@@ -161,9 +172,8 @@ void interpolate_horizontal_temperature(const ColGrid& grid, std::span<const dou
         for (std::size_t row = 1; row < column.size(); ++row) {
             const auto& a = grid.cells[column[row - 1]];
             const auto& b = grid.cells[column[row]];
-            const double ra = 0.5 * a.height() / lambda[a.index];
-            const double rb = 0.5 * b.height() / lambda[b.index];
-            node_T[offset + row] = std::lerp(T[a.index], T[b.index], ra / (ra + rb));
+            node_T[offset + row] =
+                std::lerp(T[a.index], T[b.index], lower_temperature_weight(a, b, lambda));
         }
         const auto& bottom = grid.cells[column.back()];
         node_T[offset + column.size()] =
@@ -178,16 +188,29 @@ Eigen::MatrixXd horizontal_face_sensitivities(const ColGrid& grid, std::span<con
     if (cell_S.rows() != static_cast<Eigen::Index>(grid.cells.size()) ||
         cell_S.cols() != dq_deta.size())
         throw std::invalid_argument("Invalid cell sensitivity dimensions");
-    const auto cells = grid.cells.size();
-    const auto faces = cells + grid.columns.size();
-    Eigen::MatrixXd face_S(faces, cell_S.cols());
-    // With frozen conductivity, each column uses the ordinary reconstruction with differentiated
-    // BCs.
-    for (Eigen::Index j = 0; j < cell_S.cols(); ++j) {
-        const HeatBoundaryData bc{.T_surf = [](Point2D) { return 0.0; },
-                                  .q_basal = [dq = dq_deta[j]](Point2D) { return dq; }};
-        ::interpolate_horizontal_temperature(grid, {cell_S.col(j).data(), cells}, lambda, bc,
-                                             {face_S.col(j).data(), faces});
+    Eigen::MatrixXd face_S(grid.cells.size() + grid.columns.size(), cell_S.cols());
+    if (cell_S.cols() == 0)
+        return face_S;
+
+    std::vector<double> lower_weights;
+    for (const auto& column : grid.columns) {
+        const auto offset = column.front() + grid.cells[column.front()].column;
+        const auto& bottom = grid.cells[column.back()];
+        const double basal_resistance = 0.5 * bottom.height() / lambda[bottom.index];
+        lower_weights.resize(column.size() - 1);
+        for (std::size_t row = 1; row < column.size(); ++row)
+            lower_weights[row - 1] = lower_temperature_weight(
+                grid.cells[column[row - 1]], grid.cells[column[row]], lambda);
+
+        for (Eigen::Index j = 0; j < cell_S.cols(); ++j) {
+            const auto cells = cell_S.col(j);
+            auto faces = face_S.col(j);
+            faces[offset] = 0.0;
+            for (std::size_t row = 1; row < column.size(); ++row)
+                faces[offset + row] =
+                    std::lerp(cells[column[row - 1]], cells[column[row]], lower_weights[row - 1]);
+            faces[offset + column.size()] = cells[bottom.index] + basal_resistance * dq_deta[j];
+        }
     }
     return face_S;
 }

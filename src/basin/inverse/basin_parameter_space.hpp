@@ -3,9 +3,9 @@
 #include <Eigen/Core>
 #include <vector>
 
-class BasinHeatParameterSpace {
+class BasinParameterSpace {
 public:
-    BasinHeatParameterSpace(std::vector<double> ages_ma, Eigen::VectorXd flux);
+    BasinParameterSpace(std::vector<double> ages_ma, Eigen::VectorXd flux);
     [[nodiscard]] const std::vector<double>& ages_ma() const noexcept {
         return ages_ma_;
     }

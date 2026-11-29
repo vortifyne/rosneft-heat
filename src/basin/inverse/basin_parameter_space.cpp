@@ -1,4 +1,4 @@
-#include "basin/inverse/basin_heat_parameter_space.hpp"
+#include "basin/inverse/basin_parameter_space.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -47,7 +47,7 @@ std::pair<Eigen::Index, double> flux_interval(const std::vector<double>& ages, d
 }
 } // namespace
 
-BasinHeatParameterSpace::BasinHeatParameterSpace(std::vector<double> ages_ma, Eigen::VectorXd flux)
+BasinParameterSpace::BasinParameterSpace(std::vector<double> ages_ma, Eigen::VectorXd flux)
     : ages_ma_(std::move(ages_ma)) {
     if (ages_ma_.size() < 2)
         throw std::invalid_argument("Expected at least two basal flux knots");
@@ -57,17 +57,17 @@ BasinHeatParameterSpace::BasinHeatParameterSpace(std::vector<double> ages_ma, Ei
     set_values(std::move(flux));
 }
 
-void BasinHeatParameterSpace::set_values(Eigen::VectorXd flux) {
+void BasinParameterSpace::set_values(Eigen::VectorXd flux) {
     validate_flux(flux, ages_ma_.size());
     flux_ = std::move(flux);
 }
 
-double BasinHeatParameterSpace::at(double age_ma) const {
+double BasinParameterSpace::at(double age_ma) const {
     const auto [i, theta] = flux_interval(ages_ma_, age_ma);
     return std::lerp(flux_[i], flux_[i + 1], theta);
 }
 
-double BasinHeatParameterSpace::at(double age_ma, const Eigen::VectorXd& eta,
+double BasinParameterSpace::at(double age_ma, const Eigen::VectorXd& eta,
                                    Eigen::VectorXd& dq_deta) const {
     const auto [i, theta] = flux_interval(ages_ma_, age_ma);
     const Eigen::VectorXd prefix = prefix_products(eta, flux_.size());
@@ -85,7 +85,7 @@ double BasinHeatParameterSpace::at(double age_ma, const Eigen::VectorXd& eta,
     return std::lerp(knot_flux(prefix[i]), knot_flux(prefix[i + 1]), theta);
 }
 
-Eigen::VectorXd BasinHeatParameterSpace::to_normalized(const Eigen::VectorXd& parameters) const {
+Eigen::VectorXd BasinParameterSpace::to_normalized(const Eigen::VectorXd& parameters) const {
     validate_flux(parameters, ages_ma_.size());
     Eigen::VectorXd eta(flux_.size());
     double previous = kMaximumFlux;
@@ -98,7 +98,7 @@ Eigen::VectorXd BasinHeatParameterSpace::to_normalized(const Eigen::VectorXd& pa
     return eta;
 }
 
-Eigen::VectorXd BasinHeatParameterSpace::to_physical(const Eigen::VectorXd& eta,
+Eigen::VectorXd BasinParameterSpace::to_physical(const Eigen::VectorXd& eta,
                                                      Eigen::MatrixXd* jacobian) const {
     Eigen::VectorXd flux = prefix_products(eta, flux_.size());
     if (jacobian) {
@@ -114,13 +114,13 @@ Eigen::VectorXd BasinHeatParameterSpace::to_physical(const Eigen::VectorXd& eta,
     return flux;
 }
 
-Eigen::Index BasinHeatParameterSpace::gradient_penalty_size(double regularization) const {
+Eigen::Index BasinParameterSpace::gradient_penalty_size(double regularization) const {
     if (!std::isfinite(regularization) || regularization < 0.0)
         throw std::invalid_argument("Flux gradient regularization must be finite and non-negative");
     return regularization == 0.0 ? 0 : flux_.size() - 1;
 }
 
-void BasinHeatParameterSpace::append_gradient_penalty(double regularization,
+void BasinParameterSpace::append_gradient_penalty(double regularization,
                                                       const Eigen::VectorXd& eta,
                                                       Eigen::VectorXd& residuals,
                                                       Eigen::MatrixXd* jacobian) const {
@@ -144,13 +144,13 @@ void BasinHeatParameterSpace::append_gradient_penalty(double regularization,
     }
 }
 
-Eigen::VectorXd BasinHeatParameterSpace::normalized_lower_bounds() const {
+Eigen::VectorXd BasinParameterSpace::normalized_lower_bounds() const {
     Eigen::VectorXd bounds(flux_.size());
     bounds.setZero();
     return bounds;
 }
 
-Eigen::VectorXd BasinHeatParameterSpace::normalized_upper_bounds() const {
+Eigen::VectorXd BasinParameterSpace::normalized_upper_bounds() const {
     Eigen::VectorXd bounds(flux_.size());
     bounds.setConstant(1.0);
     return bounds;

@@ -1,5 +1,5 @@
 #include "basin/basin_snapshot.hpp"
-#include "basin/inverse/basin_heat_inverse_solver.hpp"
+#include "basin/inverse/basin_inverse_solver.hpp"
 
 #include <chrono>
 #include <filesystem>
@@ -45,11 +45,15 @@ BasinForwardSettings small_settings() {
 
 } // namespace
 
-TEST(BasinHeatInverseSolver, RecoversKnownFluxHistoryFromSyntheticTemperatureAndReflectance) {
+class BasinInverseSolver : public testing::TestWithParam<PreconditionerType> {};
+
+TEST_P(BasinInverseSolver, RecoversKnownFluxHistoryFromSyntheticTemperatureAndReflectance) {
     const auto path = small_problem();
-    BasinForwardSolver forward(BasinInput::read(path), small_settings());
+    auto settings = small_settings();
+    settings.linear_solver.preconditioner = GetParam();
+    BasinForwardSolver forward(BasinInput::read(path), settings);
     const Eigen::VectorXd known = Eigen::Vector2d(0.09, 0.06);
-    forward.set_parameters(BasinHeatParameterSpace({20, 0}, known));
+    forward.set_parameters(BasinParameterSpace({20, 0}, known));
     forward.set_intermediate_snapshots(false);
     std::vector<BasinObservation> points;
     (void)forward.solve([&](const BasinSnapshot& snapshot) {
@@ -80,22 +84,21 @@ TEST(BasinHeatInverseSolver, RecoversKnownFluxHistoryFromSyntheticTemperatureAnd
                               .error = 0.02 * Ro});
         }
     });
-    BasinHeatInverseSolver inverse(
-        BasinObjective(std::move(forward), BasinHeatObservationData(std::move(points))));
-    BasinHeatInverseSolveRequest request{.initial_parameters = Eigen::VectorXd::Constant(2, 0.075)};
+    BasinObjective objective(std::move(forward), BasinObservationData(std::move(points)));
+    BasinInverseSolveRequest request{.initial_parameters = Eigen::VectorXd::Constant(2, 0.075)};
     request.optimization = {
         .gatol = 1e-10, .grtol = 1e-10, .gttol = 1e-10, .maxiter = 100, .maxfev = 400};
     int evaluations = 0;
     int last_iteration = 0;
-    const Eigen::VectorXd found =
-        inverse.solve(request, [&](int iteration, int evaluation, const Eigen::VectorXd&,
-                                   const Eigen::VectorXd& r) {
+    const auto result = solve_basin_inverse(
+        objective, request, [&](int iteration, int evaluation, const Eigen::VectorXd&,
+                                const Eigen::VectorXd& r) {
             EXPECT_GE(iteration, last_iteration);
             last_iteration = iteration;
             EXPECT_EQ(evaluation, ++evaluations);
-            EXPECT_EQ(r.size(), inverse.objective().observations().size());
+            EXPECT_EQ(r.size(), objective.observations().size());
         });
-    const auto& result = inverse.optimization_result();
+    const auto& found = result.parameters;
     EXPECT_LT((found - known).lpNorm<Eigen::Infinity>(), 5e-4);
     EXPECT_LT(result.residuals.lpNorm<Eigen::Infinity>(), 1e-3);
     EXPECT_EQ(evaluations, result.function_evaluations);
@@ -106,3 +109,6 @@ TEST(BasinHeatInverseSolver, RecoversKnownFluxHistoryFromSyntheticTemperatureAnd
         EXPECT_LE(found[i], found[i - 1]);
     std::filesystem::remove_all(path);
 }
+
+INSTANTIATE_TEST_SUITE_P(Preconditioners, BasinInverseSolver,
+                         testing::Values(PreconditionerType::ilu, PreconditionerType::gamg));
