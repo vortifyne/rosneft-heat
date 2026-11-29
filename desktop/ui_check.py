@@ -6,6 +6,9 @@ from PyQt5 import QtCore, QtWidgets, QtTest
 
 
 def attach(window, arguments):
+    if arguments[:1] == ['--flux']:
+        QtCore.QTimer.singleShot(0, lambda: check_flux_run(window, Path(arguments[1])))
+        return
     output, forward_data, inverse_data, forward_result, inverse_result = map(Path,arguments[:5])
     output.mkdir(parents=True, exist_ok=True)
     report = {'status':'running'}
@@ -99,7 +102,7 @@ def attach(window, arguments):
                 window.open_page('inverse');page[0]=window.pages['inverse']
                 page[0].add_directory(inverse_data)
                 assert page[0].tree.topLevelItem(0).childCount()>=7
-                assert len(page[0].editors)==16
+                assert len(page[0].values())==len(page[0].engine.EDITABLE)
                 save('inverse-main.png')
                 page[0].start_button.click();assert page[0].running
                 QtCore.QTimer.singleShot(800,page[0].stop_button.click)
@@ -126,16 +129,8 @@ def attach(window, arguments):
                 if viewer._job is not None:return
                 assert viewer._frame is viewer._get_pdata('Temperature').frame(len(viewer.current_times)-1)
                 assert viewer._loading_overlay.isHidden()
-                save('inverse-simple.png')
-                page[0].advanced_button.click()
-                assert page[0].views.currentIndex()==1 and not page[0].advanced.listDataItems()
-                assert page[0].advanced.getPlotItem().getAxis('left').labelText=='q'
-                before=page[0].advanced.viewRange()
-                QtTest.QTest.mouseClick(page[0].advanced.viewport(),QtCore.Qt.LeftButton)
-                assert page[0].advanced.viewRange()==before
-                save('inverse-advanced.png')
-                report['advanced_inert_empty_axes']=True
-                page[0].simple_button.click();assert page[0].views.currentIndex()==0
+                save('inverse-viewer.png')
+                assert page[0].initial_knots() is None
                 window.title_bar.back.click();window.open_page('viewer');page[0]=window.pages['viewer']
                 assert window.title_bar.brand.text() == 'Visualization'
                 assert page[0].choice.count() == 2
@@ -150,3 +145,84 @@ def attach(window, arguments):
                 finish()
         except Exception as error:finish(error)
     timer=QtCore.QTimer(window);timer.timeout.connect(tick);timer.start(150)
+
+def check_flux_run(window, source):
+    """Exercise both knot dialogs and run the packaged solver on the selected data."""
+    from PyQt5 import QtGui
+    import csv
+
+    app = QtWidgets.QApplication.instance()
+    try:
+        window.open_page('inverse')
+        page = window.pages['inverse']
+        page.add_directory(source)
+        assert page.initial_knots() is None
+        page.parameter_mode.setCurrentIndex(1)
+        def wait_for(predicate, timeout):
+            deadline = time.monotonic() + timeout
+            while not predicate():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(page.log.toPlainText())
+                QtTest.QTest.qWait(20)
+        wait_for(lambda: bool(page.ages), 60)
+
+        errors = []
+        def edit(manual):
+            dialog = app.activeModalWidget()
+            try:
+                plot = dialog.plot
+                def position(age, flux):
+                    return plot.mapFromScene(plot.getViewBox().mapViewToScene(QtCore.QPointF(age, flux)))
+                def drag(i, age, flux):
+                    start = position(plot.ages[i], plot.flux[i])
+                    end = position(age, flux)
+                    QtTest.QTest.mousePress(plot.viewport(), QtCore.Qt.LeftButton, pos=start)
+                    app.sendEvent(plot.viewport(), QtGui.QMouseEvent(
+                        QtCore.QEvent.MouseMove, QtCore.QPointF(end), QtCore.Qt.NoButton,
+                        QtCore.Qt.LeftButton, QtCore.Qt.NoModifier))
+                    QtTest.QTest.mouseRelease(plot.viewport(), QtCore.Qt.LeftButton, pos=end)
+                oldest, youngest = page.ages[0], page.ages[-1]
+                age = youngest + .573 * (oldest - youngest)
+                button = dialog.buttons.button(QtWidgets.QDialogButtonBox.Save)
+                if manual:
+                    before = plot.ages.copy()
+                    drag(1, youngest, 98)
+                    assert not button.isEnabled()
+                    drag(1, oldest, 72)
+                    assert (before == plot.ages).all()
+                else:
+                    drag(0, youngest, 90)
+                    drag(-1, oldest, 61)
+                    QtTest.QTest.mouseClick(plot.viewport(), QtCore.Qt.LeftButton, pos=position(age, 75))
+                    assert len(plot.ages) == 3
+                assert button.isEnabled()
+                button.click()
+            except Exception as error:
+                errors.append(error)
+                dialog.reject()
+        for manual, button in ((False, page.edit_parameters), (True, page.edit_initial)):
+            if manual:
+                page.initial_mode.setCurrentIndex(1)
+            QtCore.QTimer.singleShot(80, lambda m=manual: edit(m))
+            button.click()
+            if errors:
+                raise errors[0]
+
+        knots = page.initial_knots()
+        assert knots[1][0] not in page.ages
+        for key, value in {'dx':'1000', 'dz':'200', 'dt-ma':'5', 'maxiter':'1', 'maxfev':'2'}.items():
+            page.editors[key].setText(value)
+        page.start_button.click()
+        assert page.running
+        wait_for(lambda: not page.running, 600)
+        run = page.runner.directory
+        assert json.loads((run/'status.json').read_text())['status'] == 'success', page.log.toPlainText()
+        with (run/'parameters.csv').open() as stream:
+            rows = list(csv.DictReader(stream))
+        assert [float(row['age_ma']) for row in rows] == [age for age, _ in knots]
+        print(f'Flux UI check passed: {run}', flush=True)
+        app.exit(0)
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        app.exit(1)

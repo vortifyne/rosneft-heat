@@ -244,7 +244,7 @@ class Pipeline:
             lines = (pending + decoder.decode(data, final=final)).split('\n')
             pending = lines.pop()
             for line in lines:
-                if line.strip() == 'PETSc/MPI initialized':
+                if line.strip() in ('PETSc/MPI initialized', 'Reading prepared input data...'):
                     initialized = True
                 write(line.rstrip())
             if final and pending:
@@ -394,7 +394,7 @@ def check_results(source: Path, directory: Path, *, inverse=False):
     outputs = [('Temperature.xlsx', 'temperature'),
                ('Sweeney_Burnham_1990_EASY_Ro.xlsx', 'reflectance')]
     if inverse:
-        flux = pd.read_csv(directory / 'parameters.csv', float_precision='round_trip').set_index('age_ma')
+        flux = pd.read_csv(directory / 'parameters.csv', float_precision='round_trip').iloc[::-1]
         outputs.append(('Heat_Flow_Basal.xlsx', 'flux'))
     for name, quantity in outputs:
         frames = read_layers(directory / name)
@@ -407,7 +407,7 @@ def check_results(source: Path, directory: Path, *, inverse=False):
             if not np.isfinite(actual).all():
                 raise ValueError(f'{name} / {layer}: invalid calculated values')
             if quantity == 'flux':
-                q = frame.iloc[:, 1].map(flux.basal_heat_flux_mw_m2).to_numpy()
+                q = np.interp(frame.iloc[:, 1], flux.age_ma, flux.basal_heat_flux_mw_m2)
                 expected = np.column_stack((q, q, q))
             else:
                 index = pd.MultiIndex.from_arrays([

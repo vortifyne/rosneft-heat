@@ -246,12 +246,14 @@ class ModePage(QtWidgets.QWidget):
         right.addWidget(self.tabs)
         main_layout = QtWidgets.QVBoxLayout(self.main)
         main_layout.setContentsMargins(18, 4, 18, 14); main_layout.setSpacing(8)
-        self.table = QtWidgets.QTableWidget(len(self.engine.EDITABLE), 2)
+        keys = [key for key in self.engine.EDITABLE if key not in
+                ('parameterization', 'initial-approximation', 'initial-q')]
+        self.table = QtWidgets.QTableWidget(len(keys), 2)
         self.table.horizontalHeader().hide(); self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.table.verticalHeader().setDefaultSectionSize(24 if inverse else 30)
         self.editors = {}
-        for row, key in enumerate(self.engine.EDITABLE):
+        for row, key in enumerate(keys):
             label = QtWidgets.QTableWidgetItem(key)
             label.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
             self.table.setItem(row, 0, label)
@@ -263,6 +265,31 @@ class ModePage(QtWidgets.QWidget):
             self.editors[key] = editor
         main_layout.addWidget(self.table, 1)
         fields = QtWidgets.QFormLayout()
+        if inverse:
+            self.ages = ()
+            self.age_task = None
+            self.flux_source = None
+            self.custom_knots = self.manual_knots = None
+            self.parameter_mode = QtWidgets.QComboBox()
+            self.parameter_mode.addItem('Configuration ages', 'default')
+            self.parameter_mode.addItem('Custom knots', 'manual')
+            self.edit_parameters = QtWidgets.QPushButton('Edit knots…')
+            self.initial_mode = QtWidgets.QComboBox()
+            self.initial_mode.addItem('Constant', 'constant')
+            self.initial_mode.addItem('Manual curve', 'manual')
+            self.constant_flux = QtWidgets.QLineEdit(self.format_value(self.defaults['initial-q']))
+            self.edit_initial = QtWidgets.QPushButton('Edit flux…')
+            for title, widgets in (
+                    ('Flux parameterization', (self.parameter_mode, self.edit_parameters)),
+                    ('Initial heat flux', (self.initial_mode, self.constant_flux, self.edit_initial))):
+                row = QtWidgets.QHBoxLayout()
+                for widget in widgets:
+                    row.addWidget(widget, 1)
+                fields.addRow(title, row)
+            self.parameter_mode.currentIndexChanged.connect(self.parameter_changed)
+            self.initial_mode.currentIndexChanged.connect(self.update_flux_controls)
+            self.edit_parameters.clicked.connect(lambda: self.open_flux_editor(True))
+            self.edit_initial.clicked.connect(lambda: self.open_flux_editor(False))
         self.source_choice = FolderChoice('Load a data folder first')
         self.source_choice.currentIndexChanged.connect(self.source_changed)
         fields.addRow('Input data', self.source_choice)
@@ -279,6 +306,8 @@ class ModePage(QtWidgets.QWidget):
         for button in (self.pick_button, self.start_button, self.stop_button, self.performance):
             actions.addWidget(button)
         self.start_button.setEnabled(False)
+        if inverse:
+            self.update_flux_controls()
         self.pick_button.clicked.connect(self.pick_folder)
         self.start_button.clicked.connect(self.start)
         self.stop_button.clicked.connect(self.stop)
@@ -299,29 +328,7 @@ class ModePage(QtWidgets.QWidget):
         visual_layout.addWidget(visual_frame)
         visual_inner = QtWidgets.QVBoxLayout(visual_frame); visual_inner.setContentsMargins(12, 12, 12, 12)
         self.viewer = ViewerHost(self.append_log)
-        self.advanced = None
-        if inverse:
-            options = QtWidgets.QHBoxLayout(); options.setContentsMargins(0, 0, 0, 0)
-            buttons = QtWidgets.QVBoxLayout(); buttons.setSpacing(5)
-            self.simple_button = QtWidgets.QPushButton('Simple'); self.simple_button.setCheckable(True)
-            self.advanced_button = QtWidgets.QPushButton('Advanced'); self.advanced_button.setCheckable(True)
-            group = QtWidgets.QButtonGroup(self); group.setExclusive(True)
-            for button in (self.simple_button, self.advanced_button):
-                button.setFixedSize(95, 32); group.addButton(button); buttons.addWidget(button)
-            options.addLayout(buttons); options.addStretch()
-            visual_inner.addLayout(options)
-            self.views = QtWidgets.QStackedWidget(); self.views.addWidget(self.viewer)
-            self.advanced = pg.PlotWidget(background=BG); self.advanced.setLabel('left', 'q'); self.advanced.setLabel('bottom', 't, ма')
-            self.advanced.setMouseEnabled(x=False, y=False); self.advanced.setMenuEnabled(False)
-            self.advanced.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
-            self.advanced.getPlotItem().hideButtons(); self.advanced.setFocusPolicy(QtCore.Qt.NoFocus)
-            self.advanced.setRange(xRange=(0, 200), yRange=(0, 1), padding=0)
-            self.views.addWidget(self.advanced); visual_inner.addWidget(self.views, 1)
-            self.simple_button.setChecked(True)
-            self.simple_button.clicked.connect(lambda: self.views.setCurrentIndex(0))
-            self.advanced_button.clicked.connect(lambda: self.views.setCurrentIndex(1))
-        else:
-            visual_inner.addWidget(self.viewer, 1)
+        visual_inner.addWidget(self.viewer, 1)
         log_frame = QtWidgets.QFrame(); log_frame.setObjectName('logPanel')
         log_layout = QtWidgets.QHBoxLayout(log_frame); log_layout.setContentsMargins(10, 8, 8, 8)
         log_title = QtWidgets.QLabel('LOG:'); log_title.setObjectName('logTitle'); log_title.setAlignment(QtCore.Qt.AlignTop)
@@ -357,8 +364,14 @@ class ModePage(QtWidgets.QWidget):
         self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
 
     def values(self):
-        return {key:editor.currentText() if isinstance(editor, QtWidgets.QComboBox) else editor.text()
+        values = {key:editor.currentText() if isinstance(editor, QtWidgets.QComboBox) else editor.text()
                 for key,editor in self.editors.items()}
+        if self.inverse:
+            values['parameterization'] = self.parameter_mode.currentData()
+            values['initial-approximation'] = self.initial_mode.currentData()
+            if values['initial-approximation'] == 'constant':
+                values['initial-q'] = self.constant_flux.text()
+        return values
 
     def add_directory(self, directory):
         directory = Path(directory).resolve()
@@ -399,6 +412,94 @@ class ModePage(QtWidgets.QWidget):
         self.performance.select(self.latest_results.get(self.active))
         self.tree.setCurrentItem(self.sources.get(self.active))
         self.start_button.setEnabled(self.active is not None and not self.running)
+
+        if self.inverse:
+            if self.flux_source != self.active:
+                if self.age_task:
+                    self.age_task.cancelled.set()
+                self.flux_source = self.active
+                self.age_task = None
+                self.ages = ()
+                self.custom_knots = self.manual_knots = None
+            self.update_flux_controls()
+
+    def parameter_changed(self):
+        self.manual_knots = None
+        self.update_flux_controls()
+
+    def update_flux_controls(self, _index=None, *, load=True):
+        custom = self.parameter_mode.currentData() == 'manual'
+        manual = self.initial_mode.currentData() == 'manual'
+        available = self.active is not None and not self.running
+        self.parameter_mode.setEnabled(available)
+        self.initial_mode.setEnabled(available)
+        self.constant_flux.setVisible(not manual)
+        self.constant_flux.setEnabled(available and not manual)
+        self.edit_initial.setVisible(manual)
+        if load and available and (custom or manual) and not self.ages and self.age_task is None:
+            self.load_flux_ages()
+        loading = self.age_task is not None
+        self.edit_initial.setEnabled(available and manual and not loading)
+        self.edit_parameters.setEnabled(available and custom and not loading)
+        self.edit_initial.setText('Reading ages…' if loading and manual else 'Edit flux…')
+        self.edit_parameters.setText('Reading ages…' if loading and custom else 'Edit knots…')
+        self.start_button.setEnabled(available and not (loading and (custom or manual)))
+
+    def load_flux_ages(self):
+        source = self.active
+        def read(_emit, cancelled):
+            from viewer_data import read_layers
+            frames = read_layers(source / 'Depth.xlsx', cancelled=cancelled)
+            ages = {float(format(float(age), '.15g')) for frame in frames.values()
+                    for age in frame.iloc[:, 1].unique()}
+            if len(ages) < 2:
+                raise ValueError('At least two configuration ages are required.')
+            return tuple(sorted(ages, reverse=True))
+        task = self.age_task = Task(read)
+        def done(ages):
+            if self.age_task is task:
+                self.age_task = None
+                self.ages = ages
+                self.update_flux_controls()
+        def failed(error):
+            if self.age_task is task:
+                self.age_task = None
+                self.append_log(str(error))
+                self.update_flux_controls(load=False)
+        task.signals.result.connect(done)
+        task.signals.error.connect(failed)
+        QtCore.QThreadPool.globalInstance().start(task)
+
+    def base_knots(self):
+        if not self.ages:
+            self.update_flux_controls()
+            raise ValueError('Reading configuration ages from Depth.xlsx…')
+        if self.parameter_mode.currentData() == 'manual':
+            return self.custom_knots or ((self.ages[0], 75.), (self.ages[-1], 75.))
+        return tuple((age, 75.) for age in self.ages)
+
+    def open_flux_editor(self, edit_ages):
+        from flux_editor import FluxDialog
+        try:
+            base = self.base_knots()
+        except ValueError as error:
+            self.append_log(str(error))
+            return
+        dialog = FluxDialog(base if edit_ages else self.manual_knots or base, edit_ages, self)
+        if dialog.exec_() == QtWidgets.QDialog.Accepted:
+            if edit_ages:
+                if dialog.knots() != base:
+                    self.manual_knots = None
+                self.custom_knots = dialog.knots()
+            else:
+                self.manual_knots = dialog.knots()
+
+    def initial_knots(self):
+        if self.initial_mode.currentData() == 'manual':
+            return self.manual_knots or self.base_knots()
+        if self.parameter_mode.currentData() == 'manual':
+            return tuple((age, float(self.constant_flux.text())) for age, _ in self.base_knots())
+        return None
 
     def select_item(self, item, _previous):
         if item is not None and not self.running:
@@ -441,6 +542,8 @@ class ModePage(QtWidgets.QWidget):
         self.source_choice.setEnabled(not running and self.source_choice.count() > 0)
         self.run_name.setEnabled(not running)
         self.stop_button.setEnabled(running)
+        if self.inverse:
+            self.update_flux_controls()
 
     def start(self):
         if self.running:
@@ -449,6 +552,7 @@ class ModePage(QtWidgets.QWidget):
             if self.active is None:
                 raise ValueError('Pick a folder with data first.')
             options = self.engine.validate_options(self.values())
+            extra = {'knots': self.initial_knots()} if self.inverse else {}
         except Exception as error:
             self.append_log(str(error)); return
         source = self.active
@@ -459,7 +563,7 @@ class ModePage(QtWidgets.QWidget):
         self.runner = self.engine.Pipeline(self.append_log)
         self.set_running(True)
         self.append_log(f'Starting {source.name}')
-        self.task = Task(lambda emit, _: self._run(source, output, options, run_name, emit))
+        self.task = Task(lambda emit, _: self._run(source, output, options, run_name, emit, extra))
         def complete(result):
             self.set_running(False); self.task = None
             self.add_result(result)
@@ -471,9 +575,9 @@ class ModePage(QtWidgets.QWidget):
         self.task.signals.log.connect(self.append_log)
         QtCore.QThreadPool.globalInstance().start(self.task)
 
-    def _run(self, source, output, options, run_name, emit):
+    def _run(self, source, output, options, run_name, emit, extra):
         self.runner.emit = emit
-        return self.runner.run(source, output, options, run_name)
+        return self.runner.run(source, output, options, run_name, **extra)
 
     def stop(self):
         if self.running and self.stop_button.isEnabled():
