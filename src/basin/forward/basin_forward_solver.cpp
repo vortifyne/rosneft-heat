@@ -336,16 +336,16 @@ Eigen::VectorXd BasinForwardSolver::solve_initial_state(std::span<double> I, Ddm
     Eigen::MatrixXd node_S;
     if (ddm) {
         const auto start = Clock::now();
-        Eigen::VectorXd dq_deta;
-        (void)parameter_space_.at(cfg.age_ma, ddm->eta, dq_deta);
+        Eigen::VectorXd dq_dp;
+        (void)parameter_space_.at(cfg.age_ma, dq_dp);
         CscMatrix matrix;
         const Eigen::VectorXd basal = system.assemble_ddm_matrix(T, 0.0, matrix);
         const auto dT_dq = UmfpackLinearSolver::solve_columns(matrix, basal);
-        ddm->S = dT_dq * dq_deta.transpose();
+        ddm->S = dT_dq * dq_dp.transpose();
         if (!initial_deposition_times_.empty()) {
             material_sensitivities(
-                initial_grid_, system.horizontal_face_sensitivities(T, ddm->S, dq_deta), node_S);
-            ddm->Z.setZero(I.size(), ddm->eta.size());
+                initial_grid_, system.horizontal_face_sensitivities(T, ddm->S, dq_dp), node_S);
+            ddm->Z.setZero(I.size(), ddm->S.cols());
         }
         timings.ddm.initial_s += elapsed_seconds(start);
     }
@@ -410,20 +410,17 @@ void BasinForwardSolver::final_temperature_nodes(std::span<const double> T,
     interpolate_horizontal_temperature(final_grid_, T, lambda, boundaries, node_T);
     if (ddm) {
         Eigen::VectorXd dq;
-        (void)parameter_space_.at(cfg.age_ma, ddm->eta, dq);
+        (void)parameter_space_.at(cfg.age_ma, dq);
         ddm->face_S = horizontal_face_sensitivities(final_grid_, lambda, ddm->S, dq);
     }
 }
 
 Eigen::VectorXd BasinForwardSolver::solve_at_wells(std::span<const BasinWellSample> samples,
                                                    Eigen::MatrixXd* jacobian,
-                                                   const Eigen::VectorXd* eta,
                                                    BasinIntervalStats* totals) const {
     DdmFields fields;
-    if (jacobian) {
-        fields.eta = eta ? *eta : parameter_space_.to_normalized(parameter_space_.values());
-        jacobian->setZero(samples.size(), fields.eta.size());
-    }
+    if (jacobian)
+        jacobian->setZero(samples.size(), parameter_space_.values().size());
     auto* ddm = jacobian ? &fields : nullptr;
     Eigen::VectorXd calculated(samples.size());
     auto result = solve(
@@ -520,7 +517,7 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
     } else {
         I.resize(grid.maturity_node_count * easy_ro.reaction_count());
         if (ddm)
-            ddm->Z.setZero(I.size(), ddm->eta.size());
+            ddm->Z.setZero(I.size(), ddm->S.cols());
     }
     grid_start = Clock::now();
     for (const auto& cell : grid.cells) {
@@ -564,7 +561,7 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
             epoch_stats.timings.easy_ro_s += elapsed_seconds(easy_ro_start);
             if (ddm) {
                 const auto start = Clock::now();
-                (void)flux->at(cfg0.age_ma, ddm->eta, dq);
+                (void)flux->at(cfg0.age_ma, dq);
                 material_sensitivities(
                     grid, horizontal_face_sensitivities(grid, lambda, ddm->S, dq), node_S0);
                 epoch_stats.timings.ddm.propagation_s += elapsed_seconds(start);
@@ -615,10 +612,10 @@ BasinForwardResult BasinForwardSolver::solve(const BasinObserver& observe,
             if (ddm) {
                 step_stats.timings.easy_ro_s += elapsed_seconds(easy_ro_start);
                 const auto ddm_start = Clock::now();
-                (void)flux->at(std::midpoint(age, end_age), ddm->eta, dq);
+                (void)flux->at(std::midpoint(age, end_age), dq);
                 ddm->S = advance_cell_sensitivities(system, T, dt, ddm->S, dq,
                                                     step_stats.timings.ddm);
-                (void)flux->at(end_age, ddm->eta, dq);
+                (void)flux->at(end_age, dq);
                 material_sensitivities(
                     grid, system.horizontal_face_sensitivities(T, ddm->S, dq), node_S1);
                 ro_ddm.emplace(node_S0, node_S1, ddm->Z);

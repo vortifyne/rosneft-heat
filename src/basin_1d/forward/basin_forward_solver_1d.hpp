@@ -12,10 +12,10 @@ public:
     const BasinSection1D& section() const noexcept {
         return section_;
     }
-    // Projected observations in input order; optional raw d(T, Ro)/d(eta), before weighting.
+    // Projected observations in input order; optional raw d(T, Ro)/d(p), before weighting.
     [[nodiscard]] Eigen::VectorXd solve_at_wells(std::span<const BasinObservation> observations,
                                                  const BasinParameterSpace& space,
-                                                 const Eigen::VectorXd& eta,
+                                                 const Eigen::VectorXd& p,
                                                  Eigen::MatrixXd* jacobian = nullptr) const;
 
 private:

@@ -160,15 +160,15 @@ void BasinForwardSolver1D::Stage::update_porosity(std::span<const double> z, dou
 
 Eigen::VectorXd BasinForwardSolver1D::solve_at_wells(std::span<const BasinObservation> observations,
                                                      const BasinParameterSpace& space,
-                                                     const Eigen::VectorXd& eta,
+                                                     const Eigen::VectorXd& p,
                                                      Eigen::MatrixXd* jacobian) const {
     const auto& knots = space.ages_ma();
     if (knots.front() != stages_.front().age0 || knots.back() != stages_.back().age1)
         throw std::invalid_argument("Flux knots must span the 1D basin history");
-    BasinParameterSpace history(knots, space.to_physical(eta));
+    BasinParameterSpace history(knots, space.to_physical(p));
     Eigen::VectorXd dq;
     const auto flux = [&](double age) {
-        return jacobian ? space.at(age, eta, dq) : history.at(age);
+        return jacobian ? history.at(age, dq) : history.at(age);
     };
     NonlinearSolver temperature_solver({.method = LinearMethod::tdma});
     Fields state;
@@ -208,7 +208,7 @@ Eigen::VectorXd BasinForwardSolver1D::solve_at_wells(std::span<const BasinObserv
                 solve_sensitivities(initial, 0.);
             state.I = easy_ro_.initial_state(stage.layout.node_faces.size());
             if (jacobian)
-                state.Z.setZero(state.I.size(), eta.size());
+                state.Z.setZero(state.I.size(), p.size());
             continue;
         }
         const auto& transfer = stage.transfer;

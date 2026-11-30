@@ -43,14 +43,12 @@ public:
     // Optional Jacobian of the sampled T and Ro with respect to normalized flux parameters.
     [[nodiscard]] Eigen::VectorXd solve_at_wells(std::span<const BasinWellSample> samples,
                                                  Eigen::MatrixXd* jacobian = nullptr,
-                                                 const Eigen::VectorXd* eta = nullptr,
                                                  BasinIntervalStats* totals = nullptr) const;
     [[nodiscard]] BasinForwardResult solve(const std::filesystem::path& output_directory,
                                            const BasinObserver& observe = {}) const;
 
 private:
     struct DdmFields {
-        Eigen::VectorXd eta;
         Eigen::MatrixXd S, Z, face_S;
     };
     void final_temperature_nodes(std::span<const double> T, std::span<double> node_T,

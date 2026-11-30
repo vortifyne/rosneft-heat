@@ -9,6 +9,7 @@
 namespace {
 constexpr double kMinimumFlux = 0.05; // W/m².
 constexpr double kMaximumFlux = 0.10;
+constexpr double kFluxRange = kMaximumFlux - kMinimumFlux;
 void validate_flux(const Eigen::VectorXd& flux, std::size_t count) {
     if (static_cast<std::size_t>(flux.size()) != count || !flux.allFinite())
         throw std::invalid_argument("Expected one finite basal flux per knot");
@@ -18,23 +19,6 @@ void validate_flux(const Eigen::VectorXd& flux, std::size_t count) {
             throw std::invalid_argument("Basal flux must be nonincreasing within [50, 100] mW/m2");
         previous = flux[i];
     }
-}
-
-Eigen::VectorXd prefix_products(const Eigen::VectorXd& eta, Eigen::Index count) {
-    if (eta.size() != count || !eta.allFinite() || (eta.array() < 0.0).any() ||
-        (eta.array() > 1.0).any())
-        throw std::invalid_argument("Normalized basal flux parameters must lie in [0, 1]");
-    Eigen::VectorXd prefix(count);
-    double product = 1.0;
-    for (Eigen::Index i = 0; i < count; ++i) {
-        product *= eta[i];
-        prefix[i] = product;
-    }
-    return prefix;
-}
-
-double knot_flux(double product) {
-    return kMinimumFlux + (kMaximumFlux - kMinimumFlux) * product;
 }
 
 std::pair<Eigen::Index, double> flux_interval(const std::vector<double>& ages, double age) {
@@ -67,80 +51,53 @@ double BasinParameterSpace::at(double age_ma) const {
     return std::lerp(flux_[i], flux_[i + 1], theta);
 }
 
-double BasinParameterSpace::at(double age_ma, const Eigen::VectorXd& eta,
-                                   Eigen::VectorXd& dq_deta) const {
+double BasinParameterSpace::at(double age_ma, Eigen::VectorXd& dq_dp) const {
     const auto [i, theta] = flux_interval(ages_ma_, age_ma);
-    const Eigen::VectorXd prefix = prefix_products(eta, flux_.size());
-    Eigen::VectorXd gradient(eta.size());
-    gradient.setZero();
-    constexpr double range = kMaximumFlux - kMinimumFlux;
-    gradient[i + 1] = range * theta * prefix[i];
-    // Exclude eta[j] by multiplying the factors on either side, including at eta[j] = 0.
-    double suffix = std::lerp(1.0, eta[i + 1], theta);
-    for (auto j = i; j >= 0; --j) {
-        gradient[j] = range * (j == 0 ? 1.0 : prefix[j - 1]) * suffix;
-        suffix *= eta[j];
-    }
-    dq_deta = std::move(gradient);
-    return std::lerp(knot_flux(prefix[i]), knot_flux(prefix[i + 1]), theta);
+    dq_dp.setZero(flux_.size());
+    dq_dp[i] = kFluxRange * (1.0 - theta);
+    dq_dp[i + 1] = kFluxRange * theta;
+    return std::lerp(flux_[i], flux_[i + 1], theta);
 }
 
 Eigen::VectorXd BasinParameterSpace::to_normalized(const Eigen::VectorXd& parameters) const {
     validate_flux(parameters, ages_ma_.size());
-    Eigen::VectorXd eta(flux_.size());
-    double previous = kMaximumFlux;
-    for (Eigen::Index i = 0; i < flux_.size(); ++i) {
-        eta[i] = previous == kMinimumFlux
-                     ? 1.0
-                     : (parameters[i] - kMinimumFlux) / (previous - kMinimumFlux);
-        previous = parameters[i];
-    }
-    return eta;
+    return (parameters.array() - kMinimumFlux) / kFluxRange;
 }
 
-Eigen::VectorXd BasinParameterSpace::to_physical(const Eigen::VectorXd& eta,
-                                                     Eigen::MatrixXd* jacobian) const {
-    Eigen::VectorXd flux = prefix_products(eta, flux_.size());
-    if (jacobian) {
-        jacobian->setZero(eta.size(), eta.size());
-        for (Eigen::Index i = 0; i < eta.size(); ++i) {
-            if (i > 0)
-                jacobian->row(i) = eta[i] * jacobian->row(i - 1);
-            (*jacobian)(i, i) = (kMaximumFlux - kMinimumFlux) * (i == 0 ? 1.0 : flux[i - 1]);
-        }
-    }
-    for (Eigen::Index i = 0; i < flux.size(); ++i)
-        flux[i] = knot_flux(flux[i]);
+Eigen::VectorXd BasinParameterSpace::to_physical(const Eigen::VectorXd& p) const {
+    Eigen::VectorXd flux = kMinimumFlux + kFluxRange * p.array();
+    validate_flux(flux, ages_ma_.size());
     return flux;
 }
 
-Eigen::Index BasinParameterSpace::gradient_penalty_size(double regularization) const {
+Eigen::Index BasinParameterSpace::laplacian_penalty_size(double regularization) const {
     if (!std::isfinite(regularization) || regularization < 0.0)
-        throw std::invalid_argument("Flux gradient regularization must be finite and non-negative");
-    return regularization == 0.0 ? 0 : flux_.size() - 1;
+        throw std::invalid_argument("Flux Laplacian regularization must be finite and non-negative");
+    return regularization == 0.0 ? 0 : flux_.size() - 2;
 }
 
-void BasinParameterSpace::append_gradient_penalty(double regularization,
-                                                      const Eigen::VectorXd& eta,
-                                                      Eigen::VectorXd& residuals,
-                                                      Eigen::MatrixXd* jacobian) const {
-    const auto intervals = gradient_penalty_size(regularization);
-    if (intervals == 0)
+void BasinParameterSpace::append_laplacian_penalty(double regularization, const Eigen::VectorXd& p,
+                                                   Eigen::VectorXd& residuals,
+                                                   Eigen::MatrixXd* jacobian) const {
+    const auto count = laplacian_penalty_size(regularization);
+    if (count == 0)
         return;
-    Eigen::MatrixXd dq;
-    const Eigen::VectorXd q = to_physical(eta, jacobian ? &dq : nullptr);
     const auto offset = residuals.size();
-    residuals.conservativeResize(offset + intervals);
-    if (jacobian)
-        jacobian->conservativeResize(offset + intervals, Eigen::NoChange);
-    const double span = ages_ma_.front() - ages_ma_.back();
-    const double normalization = std::sqrt(regularization) / (kMaximumFlux - kMinimumFlux);
-    for (Eigen::Index i = 0; i < intervals; ++i) {
-        const double dt = ages_ma_[i] - ages_ma_[i + 1];
-        const double scale = normalization * std::sqrt(span / dt);
-        residuals[offset + i] = scale * (q[i + 1] - q[i]);
+    residuals.conservativeResize(offset + count);
+    if (jacobian) {
+        jacobian->conservativeResize(offset + count, Eigen::NoChange);
+        jacobian->bottomRows(count).setZero();
+    }
+    const double duration = ages_ma_.front() - ages_ma_.back();
+    for (Eigen::Index i = 1; i <= count; ++i) {
+        const double left = (ages_ma_[i - 1] - ages_ma_[i]) / duration;
+        const double right = (ages_ma_[i] - ages_ma_[i + 1]) / duration;
+        const double scale = std::sqrt(regularization) / std::sqrt(0.5 * (left + right));
+        const auto row = offset + i - 1;
+        residuals[row] = scale * ((p[i + 1] - p[i]) / right - (p[i] - p[i - 1]) / left);
         if (jacobian)
-            jacobian->row(offset + i) = scale * (dq.row(i + 1) - dq.row(i));
+            jacobian->block<1, 3>(row, i - 1) << scale / left, -scale * (1.0 / left + 1.0 / right),
+                scale / right;
     }
 }
 

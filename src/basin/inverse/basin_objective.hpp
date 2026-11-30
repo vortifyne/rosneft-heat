@@ -16,7 +16,7 @@ public:
     }
     void reset_statistics() noexcept { evaluations_ = {}; }
     [[nodiscard]] Eigen::VectorXd residuals_in_error_units(Eigen::VectorXd weighted) const;
-    [[nodiscard]] LeastSquaresEvaluation evaluate(const Eigen::VectorXd& eta, double tolerance,
+    [[nodiscard]] LeastSquaresEvaluation evaluate(const Eigen::VectorXd& p, double tolerance,
                                                   Eigen::MatrixXd* jacobian = nullptr,
                                                   double regularization = 0.0);
 

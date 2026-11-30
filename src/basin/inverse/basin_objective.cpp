@@ -139,14 +139,14 @@ Eigen::VectorXd BasinObjective::residuals_in_error_units(Eigen::VectorXd weighte
     return observations_.residuals_in_error_units(std::move(weighted));
 }
 
-LeastSquaresEvaluation BasinObjective::evaluate(const Eigen::VectorXd& eta, double tolerance,
+LeastSquaresEvaluation BasinObjective::evaluate(const Eigen::VectorXd& p, double tolerance,
                                                 Eigen::MatrixXd* jacobian, double regularization) {
     const auto start = Clock::now();
     auto& stats = evaluations_[jacobian != nullptr];
-    forward_.set_parameters(parameter_space().to_physical(eta));
-    Eigen::VectorXd residuals = forward_.solve_at_wells(interpolation_, jacobian, &eta, &stats.forward);
+    forward_.set_parameters(parameter_space().to_physical(p));
+    Eigen::VectorXd residuals = forward_.solve_at_wells(interpolation_, jacobian, &stats.forward);
     auto evaluation = observations_.evaluate_predictions(std::move(residuals), tolerance, jacobian);
-    parameter_space().append_gradient_penalty(regularization, eta, evaluation.residuals, jacobian);
+    parameter_space().append_laplacian_penalty(regularization, p, evaluation.residuals, jacobian);
     ++stats.count;
     stats.total_s += elapsed_seconds(start);
     return evaluation;

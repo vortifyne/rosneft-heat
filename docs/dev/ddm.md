@@ -2,25 +2,24 @@
 
 ## План реализации
 
-1. `numerics/optimization` — шаг Гаусса–Ньютона с проекцией на границы, градиент и оценка гессиана. `basin/inverse` — один прямой расчёт, интерполяция в скважины, взвешивание невязки и якобиана.
+1. `numerics/optimization` — шаг Гаусса–Ньютона с линейными ограничениями, градиент и оценка гессиана. `basin/inverse` — один прямой расчёт, интерполяция в скважины, взвешивание невязки и якобиана.
 2. `BasinParameterSpace` — базальный поток и его производные по нормированным параметрам в заданный момент.
 3. `basin/forward` — стационарный старт и чувствительности после каждого принятого шага. `basin/discretization` — правые части DDM. `numerics` — решение с последней матрицей Пикара для всех правых частей, при сходимости за ноль итераций — одна сборка.
 4. `basin/discretization` — чувствительности температуры на гранях. `basin/physics/easy_ro` — накопление производных интегралов реакций. `basin/mesh` — перенос чувствительностей при смене сетки.
 5. `tests/basin` — сверка направленной производной скважинных невязок с конечной разностью при постоянных теплофизических коэффициентах.
 
-## Гаусс–Ньютон · один прямой расчёт в точке $\eta$
+## Гаусс–Ньютон · один прямой расчёт в точке $p$
 
-Строки плотного якобиана соответствуют наблюдениям температуры и $R_o$ в порядке входных данных, столбцы — нормированным параметрам $\eta$.
-
-$$
-r=d^{\rm calc}-d^{\rm obs},\qquad J\simeq\partial_{\eta} d^{\rm calc},\qquad
-W=\operatorname{diag}(1/\sigma_k),\qquad r_w=Wr,\quad J_w=WJ.
-$$
+Столбцы якобиана соответствуют нормированным значениям потока $p_i$ в узлах.
+В $r_w$ и $J_w$ входят взвешенные наблюдения и строки штрафа за кривизну.
 
 $$
-\Phi=\tfrac12 r_w^\top r_w,\qquad g=J_w^\top r_w,\qquad H=J_w^\top J_w,
-\qquad H p=-g,\quad \eta^+=\operatorname{clip}(\eta+p,0,1).
+\Phi=\tfrac12 r_w^\top r_w,\qquad g=J_w^\top r_w,\qquad H=J_w^\top J_w.
 $$
+
+TAO PDIPM минимизирует $\tfrac12 d^\top H d+g^\top d$ при
+$1\ge p_0+d_0\ge\cdots\ge p_{m-1}+d_{m-1}\ge0$. После допустимого шага
+$p^+=p+d$. Подбор останавливается по допуску наблюдений или по лимиту.
 
 В отчёте обоих оптимизаторов сохраняется $\Phi$.
 
@@ -29,7 +28,7 @@ $$
 Сначала температура до сходимости, затем по одной правой части на параметр. Звёздочка — последняя сборка Пикара.
 
 $$
-S_j\simeq\partial_{\eta_j}T,\qquad b_j(t)=\partial_{\eta_j}q(t),\qquad
+S_j\simeq\partial_{p_j}T,\qquad b_j(t)=\partial_{p_j}q(t),\qquad
 e=-\left.\partial_q R_{\rm heat}\right|_{T\ \text{фикс.}}
 \quad\text{(базальный приток и граничные слагаемые в реконструкции потоков)} .
 $$
@@ -48,7 +47,7 @@ $$
 
 $$
 \beta_\ell=E_\ell/R_g,\quad k_\ell(T)=A e^{-\beta_\ell/T},\quad
-a=\min(t_n,\max(t_{n-1},t_{\rm dep})),\quad s_j\simeq\partial_{\eta_j}T_\sigma .
+a=\min(t_n,\max(t_{n-1},t_{\rm dep})),\quad s_j\simeq\partial_{p_j}T_\sigma .
 $$
 
 Температура грани и её чувствительность линейны по времени внутри шага.
@@ -62,7 +61,7 @@ $$
 
 $$
 R_o=\exp\!\left[-1.6+3.7\sum_\ell f_\ell(1-e^{-I_\ell})\right],\qquad
-U_j=3.7R_o\sum_\ell f_\ell e^{-I_\ell}Z_{\ell j}\simeq\partial_{\eta_j}R_o .
+U_j=3.7R_o\sum_\ell f_\ell e^{-I_\ell}Z_{\ell j}\simeq\partial_{p_j}R_o .
 $$
 
 ### Приращение за шаг
@@ -97,17 +96,12 @@ $$
 ## Параметризация потока
 
 $$
-q(t)=\sum_{i=0}^{m-1}\psi_i(t)q_i,\quad b_j(t)=\sum_i\psi_i(t)Q_{ij}
-\qquad(\psi_i\text{ — кусочно-линейный узловой базис}).
+q(t)=\sum_{i=0}^{m-1}\psi_i(t)q_i,\qquad
+q_i=q_{\min}+(q_{\max}-q_{\min})p_i,\qquad
+b_j(t)=(q_{\max}-q_{\min})\psi_j(t).
 $$
 
-$$
-q_i=q_{\min}+(q_{\max}-q_{\min})\prod_{k=0}^{i}\eta_k,\qquad
-Q_{ij}=\begin{cases}
-(q_{\max}-q_{\min})\displaystyle\prod_{0\le k\le i,\ k\ne j}\eta_k, & j\le i,\\
-0, & j>i.
-\end{cases}
-$$
+$\psi_i$ — кусочно-линейный узловой базис.
 
 ## Производные температуры на горизонтальных гранях
 
