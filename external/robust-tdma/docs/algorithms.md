@@ -113,5 +113,4 @@ error and is not a direct measure of the tridiagonal solver's rounding error.
 
 A. A. Samarskii and E. S. Nikolaev, *Methods for Solving Grid Equations*,
 Nauka, Moscow, 1978: Chapter II, §1, pp. 73–80, and §2.4, pp. 93–97.
-The [scanned book](https://samarskii.ru/books/book1978.pdf) is a reference;
-using the library does not require downloading it.
+The [scanned book](https://samarskii.ru/books/book1978.pdf) is a reference.

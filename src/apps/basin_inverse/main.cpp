@@ -5,12 +5,15 @@
 #include "basin_1d/inverse/fit_initial_flux_1d.hpp"
 #include "numerics/timing.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
+#include <numeric>
 #include <optional>
 #include <petscsys.h>
 #include <stdexcept>
@@ -21,7 +24,7 @@
 
 namespace {
 
-constexpr double default_initial_flux = 75.0;
+constexpr double default_initial_drop_fraction = 0.4;
 
 const char* termination(LeastSquaresStatus status) {
     switch (status) {
@@ -38,24 +41,30 @@ const char* termination(LeastSquaresStatus status) {
 
 int main(int argc, char* argv[]) {
     const auto program_start = Clock::now();
+    double flux_min = BasinParameterSpace::default_qmin * kMilliwattsPerWatt;
+    double flux_max = BasinParameterSpace::default_qmax * kMilliwattsPerWatt;
     if (argc == 2 && std::string_view(argv[1]) == "--print-defaults") {
         const BasinInverseSolveRequest request;
         write_basin_forward_settings(std::cout, BasinForwardSettings{});
-        std::cout << "method="
+        std::cout << "flux_min=" << flux_min << "\nflux_max=" << flux_max
+                  << "\nmethod="
                   << (request.method == BasinInverseMethod::gauss_newton ? "gauss-newton"
                                                                          : "pounders")
-                  << "\ninitial_q=" << default_initial_flux
+                  << "\nflux_init_aver=" << std::midpoint(flux_min, flux_max)
+                  << "\nflux_init_diff=" << default_initial_drop_fraction * (flux_max - flux_min)
                   << "\nregularization=" << request.regularization
-                  << "\nmaxiter=" << request.optimization.maxiter
-                  << "\nmaxfev=" << request.optimization.maxfev
+                  << "\noptim_maxiter=" << request.optimization.maxiter
+                  << "\noptim_maxfev=" << request.optimization.maxfev
                   << "\nresidual_tol=" << request.optimization.residual_tolerance << '\n';
         return 0;
     }
     if (argc < 3) {
         std::cerr
             << "Usage: basin_inverse_solver <input-dir> <output-dir> "
-               "[--method pounders|gauss-newton] [--initial-q mW/m2] [--initial-parameters csv] "
-               "[--section-x m --section-well name ...] [--maxiter n] [--maxfev n] "
+               "[--method pounders|gauss-newton] [--flux-min mW/m2] [--flux-max mW/m2] "
+               "[[--flux-init-aver mW/m2] [--flux-init-diff mW/m2] | --flux-init-csv csv] "
+               "[--flux-init-guess1d --guess1d-x-coord m --guess1d-well name ...] "
+               "[--optim-maxiter n] [--optim-maxfev n] "
                "[--regularization alpha] [--residual-tol value] [--save-forward] "
                "[forward options...]\n";
         return 1;
@@ -66,10 +75,11 @@ int main(int argc, char* argv[]) {
         const std::filesystem::path output(argv[2]);
         BasinForwardSettings settings;
         BasinInverseSolveRequest request;
-        double initial_flux = default_initial_flux;
+        std::optional<double> initial_average, initial_drop;
         std::optional<double> section_x;
         std::vector<std::string> section_wells;
         bool save_forward = false;
+        bool guess1d = false;
         std::filesystem::path initial_path;
         int index = 3;
         for (; index < argc && std::string_view(argv[index]).starts_with("--"); ++index) {
@@ -78,16 +88,26 @@ int main(int argc, char* argv[]) {
                 save_forward = true;
                 continue;
             }
+            if (option == "--flux-init-guess1d") {
+                guess1d = true;
+                continue;
+            }
             if (++index >= argc)
                 throw std::invalid_argument("Missing option value");
             const std::string value(argv[index]);
-            if (option == "--initial-q")
-                initial_flux = std::stod(value);
-            else if (option == "--initial-parameters")
+            if (option == "--flux-min")
+                flux_min = parse_basin_number(value);
+            else if (option == "--flux-max")
+                flux_max = parse_basin_number(value);
+            else if (option == "--flux-init-aver")
+                initial_average = parse_basin_number(value);
+            else if (option == "--flux-init-diff")
+                initial_drop = parse_basin_number(value);
+            else if (option == "--flux-init-csv")
                 initial_path = value;
-            else if (option == "--section-x")
-                section_x = std::stod(value);
-            else if (option == "--section-well")
+            else if (option == "--guess1d-x-coord")
+                section_x = parse_basin_number(value);
+            else if (option == "--guess1d-well")
                 section_wells.push_back(value);
             else if (option == "--method") {
                 if (value == "gauss-newton")
@@ -96,10 +116,10 @@ int main(int argc, char* argv[]) {
                     request.method = BasinInverseMethod::pounders;
                 else
                     throw std::invalid_argument("Expected --method pounders or gauss-newton");
-            } else if (option == "--maxiter")
-                request.optimization.maxiter = std::stoi(value);
-            else if (option == "--maxfev")
-                request.optimization.maxfev = std::stoi(value);
+            } else if (option == "--optim-maxiter")
+                request.optimization.maxiter = parse_basin_integer(value, 1);
+            else if (option == "--optim-maxfev")
+                request.optimization.maxfev = parse_basin_integer(value, 1);
             else if (option == "--regularization")
                 request.regularization = std::stod(value);
             else if (option == "--residual-tol")
@@ -107,11 +127,32 @@ int main(int argc, char* argv[]) {
             else
                 set_basin_forward_option(settings, option, value);
         }
-        if ((section_x && section_wells.empty()) || (!section_x && !section_wells.empty()))
+        if (guess1d && (!section_x || section_wells.empty()))
             throw std::invalid_argument(
-                "1D initialization requires --section-x and at least one --section-well");
+                "--flux-init-guess1d requires --guess1d-x-coord and at least one --guess1d-well");
+        if (!guess1d && (section_x || !section_wells.empty()))
+            throw std::invalid_argument("Section options require --flux-init-guess1d");
         if (index < argc)
             throw std::invalid_argument("Unknown option: " + std::string(argv[index]));
+        const double qmin = flux_min / kMilliwattsPerWatt;
+        const double qmax = flux_max / kMilliwattsPerWatt;
+        if (!(qmin < qmax))
+            throw std::invalid_argument("Expected flux-min < flux-max");
+        if (!initial_path.empty() && (initial_average || initial_drop))
+            throw std::invalid_argument(
+                "--flux-init-csv cannot be combined with --flux-init-aver or --flux-init-diff");
+        const double mean = initial_average.value_or(std::midpoint(flux_min, flux_max));
+        const double drop = initial_drop.value_or(default_initial_drop_fraction * flux_max -
+                                                  default_initial_drop_fraction * flux_min);
+        const double oldest = mean + drop / 2;
+        const double youngest = mean - drop / 2;
+        const double roundoff = std::numeric_limits<double>::epsilon() *
+                                std::max(std::abs(flux_min), std::abs(flux_max));
+        if (initial_path.empty() &&
+            (drop < 0 || mean < flux_min || mean > flux_max ||
+             oldest - flux_max > roundoff || flux_min - youngest > roundoff))
+            throw std::invalid_argument(
+                "--flux-init-diff must be nonnegative and both ends must lie within [flux-min, flux-max]");
         auto stage_start = Clock::now();
         if (PetscInitializeNoArguments() != PETSC_SUCCESS)
             throw std::runtime_error("Cannot initialize PETSc");
@@ -128,7 +169,7 @@ int main(int argc, char* argv[]) {
             timings.input_s = elapsed_seconds(stage_start);
             std::cout << "Prepared input read; building epoch grids...\n" << std::flush;
             std::optional<BasinForwardSolver1D> section;
-            if (section_x) {
+            if (guess1d) {
                 stage_start = Clock::now();
                 section.emplace(basin_input, *section_x, settings);
                 timings.initial_guess_s += elapsed_seconds(stage_start);
@@ -138,12 +179,19 @@ int main(int argc, char* argv[]) {
             timings.setup_s = elapsed_seconds(stage_start);
             std::cout << "Epoch grids ready; starting inverse problem...\n" << std::flush;
             stage_start = Clock::now();
-            if (!initial_path.empty())
-                forward.set_parameters(read_basin_parameters(initial_path));
-            if (initial_path.empty() || section) {
-                Eigen::VectorXd initial(forward.parameter_space().values().size());
-                initial.setConstant(initial_flux / 1000.0);
+            if (!initial_path.empty()) {
+                auto initial = read_basin_parameters(initial_path, qmin, qmax);
+                initial.validate_inverse_flux(initial.values());
                 forward.set_parameters(std::move(initial));
+            } else {
+                const auto& ages = forward.parameter_space().ages_ma();
+                const double span = ages.front() - ages.back();
+                const double first = std::min(oldest, flux_max) / kMilliwattsPerWatt;
+                const double last = std::max(youngest, flux_min) / kMilliwattsPerWatt;
+                Eigen::VectorXd initial(forward.parameter_space().values().size());
+                for (Eigen::Index i = 0; i < initial.size(); ++i)
+                    initial[i] = std::lerp(last, first, (ages[i] - ages.back()) / span);
+                forward.set_parameters(BasinParameterSpace(ages, std::move(initial), qmin, qmax));
             }
             if (section) {
                 forward.set_parameters(fit_initial_flux_1d(
@@ -236,7 +284,8 @@ int main(int argc, char* argv[]) {
             }
             std::ofstream summary(output / "summary.txt");
             write_basin_forward_settings(summary, settings);
-            summary << std::setprecision(17) << "termination=" << termination(result.status)
+            summary << "flux_min=" << flux_min << "\nflux_max=" << flux_max
+                    << "\ntermination=" << termination(result.status)
                     << "\nparameters=" << parameters.size() << "\nobservations=" << points.size()
                     << "\nregularization=" << request.regularization
                     << "\nobjective=" << result.objective

@@ -5,7 +5,8 @@
 #include <sstream>
 #include <stdexcept>
 
-BasinParameterSpace read_basin_parameters(const std::filesystem::path& path) {
+BasinParameterSpace read_basin_parameters(const std::filesystem::path& path,
+                                          double qmin, double qmax) {
     std::ifstream input(path);
     std::string line;
     if (!std::getline(input, line) ||
@@ -22,11 +23,11 @@ BasinParameterSpace read_basin_parameters(const std::filesystem::path& path) {
         if (!(row >> age >> separator >> flux) || separator != ',' || !(row >> std::ws).eof())
             throw std::runtime_error("Expected age_ma,basal_heat_flux_mw_m2: " + line);
         ages.push_back(age);
-        fluxes.push_back(flux / 1000.0);
+        fluxes.push_back(flux / kMilliwattsPerWatt);
     }
     if (!input.eof())
         throw std::runtime_error("Cannot read parameters: " + path.string());
-    return {std::move(ages), Eigen::Map<const Eigen::VectorXd>(fluxes.data(), fluxes.size())};
+    return {std::move(ages), Eigen::Map<const Eigen::VectorXd>(fluxes.data(), fluxes.size()), qmin, qmax};
 }
 
 void write_basin_parameters(const std::filesystem::path& path,
@@ -34,8 +35,8 @@ void write_basin_parameters(const std::filesystem::path& path,
     std::ofstream output(path);
     output << "age_ma,basal_heat_flux_mw_m2\n" << std::setprecision(17);
     for (Eigen::Index i = 0; i < space.values().size(); ++i)
-        output << space.ages_ma()[static_cast<std::size_t>(i)] << ',' << space.values()[i] * 1e3
-               << '\n';
+        output << space.ages_ma()[static_cast<std::size_t>(i)] << ','
+               << space.values()[i] * kMilliwattsPerWatt << '\n';
     output.close();
     if (!output)
         throw std::runtime_error("Cannot write parameters: " + path.string());

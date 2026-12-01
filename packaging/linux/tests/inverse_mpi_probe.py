@@ -55,7 +55,7 @@ try:
         probe.chmod(0o755)
         env = os.environ.copy()
         env.update(DISPLAY=':197', HWLOC_GL='1', HWLOC_PLUGINS_VERBOSE='1')
-        process = subprocess.Popen([str(probe), str(a.input), str(a.output / 'unused'), '--maxiter', '1', '--maxfev', '1'],
+        process = subprocess.Popen([str(probe), str(a.input), str(a.output / 'unused'), '--optim-maxiter', '1', '--optim-maxfev', '1'],
                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         data = b''
         ready = False

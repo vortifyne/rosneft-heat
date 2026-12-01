@@ -165,7 +165,8 @@ Eigen::VectorXd BasinForwardSolver1D::solve_at_wells(std::span<const BasinObserv
     const auto& knots = space.ages_ma();
     if (knots.front() != stages_.front().age0 || knots.back() != stages_.back().age1)
         throw std::invalid_argument("Flux knots must span the 1D basin history");
-    BasinParameterSpace history(knots, space.to_physical(p));
+    auto history = space;
+    history.set_values(space.to_physical(p));
     Eigen::VectorXd dq;
     const auto flux = [&](double age) {
         return jacobian ? history.at(age, dq) : history.at(age);

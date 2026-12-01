@@ -14,7 +14,7 @@ Eigen::VectorXd fit_initial_flux_1d(const BasinForwardSolver1D& section,
                                     double regularization) {
     auto points = select_section_observations(section.section(), observations.points(), wells, log);
     if (points.empty()) {
-        log << "1D: no observations in section; using constant initial flux for 2D\n";
+        log << "1D: no observations in section; using initial flux for 2D\n";
         return space.values();
     }
     const BasinObservationData selected(std::move(points));

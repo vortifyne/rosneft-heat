@@ -21,7 +21,7 @@ binary=$(realpath -e -- "$binary")
 options=("$@")
 parameter_mount=()
 for ((i=0; i<${#options[@]}; ++i)); do
-    if [[ ${options[i]} == --parameters ]]; then
+    if [[ ${options[i]} == --flux-csv ]]; then
         parameters=$(realpath -e -- "${options[i+1]}")
         parameter_mount=(-v "$parameters:/parameters.csv:ro")
         options[i+1]=/parameters.csv

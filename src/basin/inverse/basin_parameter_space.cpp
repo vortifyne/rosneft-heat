@@ -7,18 +7,9 @@
 #include <utility>
 
 namespace {
-constexpr double kMinimumFlux = 0.05; // W/m².
-constexpr double kMaximumFlux = 0.10;
-constexpr double kFluxRange = kMaximumFlux - kMinimumFlux;
 void validate_flux(const Eigen::VectorXd& flux, std::size_t count) {
     if (static_cast<std::size_t>(flux.size()) != count || !flux.allFinite())
         throw std::invalid_argument("Expected one finite basal flux per knot");
-    double previous = kMaximumFlux;
-    for (Eigen::Index i = 0; i < flux.size(); ++i) {
-        if (flux[i] < kMinimumFlux || flux[i] > previous)
-            throw std::invalid_argument("Basal flux must be nonincreasing within [50, 100] mW/m2");
-        previous = flux[i];
-    }
 }
 
 std::pair<Eigen::Index, double> flux_interval(const std::vector<double>& ages, double age) {
@@ -31,8 +22,11 @@ std::pair<Eigen::Index, double> flux_interval(const std::vector<double>& ages, d
 }
 } // namespace
 
-BasinParameterSpace::BasinParameterSpace(std::vector<double> ages_ma, Eigen::VectorXd flux)
-    : ages_ma_(std::move(ages_ma)) {
+BasinParameterSpace::BasinParameterSpace(std::vector<double> ages_ma, Eigen::VectorXd flux,
+                                         double qmin, double qmax)
+    : ages_ma_(std::move(ages_ma)), qmin_(qmin), qmax_(qmax) {
+    if (!(qmin_ < qmax_) || !std::isfinite(qmax_ - qmin_))
+        throw std::invalid_argument("Expected finite basal flux bounds with flux-min < flux-max");
     if (ages_ma_.size() < 2)
         throw std::invalid_argument("Expected at least two basal flux knots");
     for (std::size_t i = 0; i < ages_ma_.size(); ++i)
@@ -53,20 +47,31 @@ double BasinParameterSpace::at(double age_ma) const {
 
 double BasinParameterSpace::at(double age_ma, Eigen::VectorXd& dq_dp) const {
     const auto [i, theta] = flux_interval(ages_ma_, age_ma);
+    const double range = qmax_ - qmin_;
     dq_dp.setZero(flux_.size());
-    dq_dp[i] = kFluxRange * (1.0 - theta);
-    dq_dp[i + 1] = kFluxRange * theta;
+    dq_dp[i] = range * (1.0 - theta);
+    dq_dp[i + 1] = range * theta;
     return std::lerp(flux_[i], flux_[i + 1], theta);
 }
 
+void BasinParameterSpace::validate_inverse_flux(const Eigen::VectorXd& flux) const {
+    validate_flux(flux, ages_ma_.size());
+    if (!std::is_sorted(flux.data(), flux.data() + flux.size(), std::greater<>{}))
+        throw std::invalid_argument("Basal flux must be nonincreasing");
+    if (flux[0] > qmax_ || flux[flux.size() - 1] < qmin_)
+        throw std::invalid_argument("Basal flux must lie within [flux-min, flux-max]");
+}
+
 Eigen::VectorXd BasinParameterSpace::to_normalized(const Eigen::VectorXd& parameters) const {
-    validate_flux(parameters, ages_ma_.size());
-    return (parameters.array() - kMinimumFlux) / kFluxRange;
+    validate_inverse_flux(parameters);
+    return (parameters.array() - qmin_) / (qmax_ - qmin_);
 }
 
 Eigen::VectorXd BasinParameterSpace::to_physical(const Eigen::VectorXd& p) const {
-    Eigen::VectorXd flux = kMinimumFlux + kFluxRange * p.array();
-    validate_flux(flux, ages_ma_.size());
+    if (!p.allFinite() || (p.array() < 0.0).any() || (p.array() > 1.0).any())
+        throw std::invalid_argument("Normalized basal flux must lie within [0, 1]");
+    Eigen::VectorXd flux = p.unaryExpr([this](double value) { return std::lerp(qmin_, qmax_, value); });
+    validate_inverse_flux(flux);
     return flux;
 }
 

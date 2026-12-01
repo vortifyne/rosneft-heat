@@ -57,11 +57,11 @@ int main(int argc, char* argv[]) {
     if (argc < 3) {
         std::cerr << "Usage: basin_forward_solver <input-dir> <output-dir> "
                      "[--dx m] [--dz m] [--dt-ma Ma] [--nonlinear-rtol tolerance] "
-                     "[--nonlinear-atol tolerance] [--nonlinear-maxiter n] [--min-height m] "
+                     "[--nonlinear-atol tolerance] [--nonlinear-maxiter n] [--min-cell-height m] "
                      "[--rdp-tol m] [--fgmres-restart m] [--pc ilu|gamg] "
                      "[--ilu-level k] [--pc-reuse none|step] "
                      "[--linear-rtol tolerance] [--linear-atol "
-                     "tolerance] [--linear-maxiter n] [--parameters csv] "
+                     "tolerance] [--linear-maxiter n] [--flux-csv csv] "
                      "[--snapshots all|final]\n";
         return EXIT_FAILURE;
     }
@@ -78,7 +78,7 @@ int main(int argc, char* argv[]) {
             for (; index < argc && std::string_view(argv[index]).starts_with("--"); ++index) {
                 const std::string_view option = argv[index];
                 const std::string_view setting = value(argc, argv, index);
-                if (option == "--parameters")
+                if (option == "--flux-csv")
                     parameters_path = setting;
                 else
                     set_basin_forward_option(settings, option, setting);
