@@ -21,16 +21,29 @@ BasinObservationData::BasinObservationData(std::vector<BasinObservation> points)
     }
     temperature_scale_ = std::sqrt(static_cast<double>(temperatures));
     reflectance_scale_ = std::sqrt(static_cast<double>(points_.size() - temperatures));
+    weights_.resize(size());
+    for (Eigen::Index i = 0; i < size(); ++i) {
+        const auto& point = points_[static_cast<std::size_t>(i)];
+        weights_[i] = 1.0 / (point.error * group_scale(point.kind));
+    }
 }
 
-BasinObservationData BasinObservationData::read(const std::filesystem::path& path) {
+BasinObservationData BasinObservationData::read(const std::filesystem::path& path,
+                                                 double temperature_error_percent,
+                                                 double vitrinite_error_percent) {
     std::ifstream input(path);
     std::string line;
-    if (!std::getline(input, line) || line != "kind,well,x,z,value,error")
+    std::getline(input, line);
+    if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+    const bool legacy_error_column = line == "kind,well,x,z,value,error";
+    if (!legacy_error_column && line != "kind,well,x,z,value")
         throw std::runtime_error("Cannot read observation header: " + path.string());
+    const double temperature_error = temperature_error_percent / 100.0;
+    const double vitrinite_error = vitrinite_error_percent / 100.0;
     std::vector<BasinObservation> points;
     while (std::getline(input, line)) {
-        if (line.empty())
+        if (line.empty() || line == "\r")
             continue;
         std::istringstream row(line);
         std::string kind, well;
@@ -38,6 +51,11 @@ BasinObservationData BasinObservationData::read(const std::filesystem::path& pat
         std::getline(row, well, ',');
         std::string values;
         std::getline(row, values);
+        if (legacy_error_column) {
+            const auto last_comma = values.rfind(',');
+            if (last_comma != std::string::npos)
+                values.resize(last_comma);
+        }
         std::replace(values.begin(), values.end(), ',', ' ');
         std::istringstream numbers(values);
         BasinObservation point{.kind = BasinObservable::temperature,
@@ -46,14 +64,16 @@ BasinObservationData BasinObservationData::read(const std::filesystem::path& pat
                                .z = 0.0,
                                .value = 0.0,
                                .error = 0.0};
-        if (!(numbers >> point.x >> point.z >> point.value >> point.error))
+        if (!(numbers >> point.x >> point.z >> point.value) || !(numbers >> std::ws).eof())
             throw std::runtime_error("Invalid observation row: " + line);
-        if (kind == "temperature")
-            point.value += 273.15; // Input temperatures and their 2% errors are in °C.
-        else if (kind == "reflectance")
+        if (kind == "reflectance")
             point.kind = BasinObservable::reflectance;
-        else
+        else if (kind != "temperature")
             throw std::runtime_error("Unknown observable: " + kind);
+        const bool temperature = point.kind == BasinObservable::temperature;
+        point.error = std::abs(point.value) * (temperature ? temperature_error : vitrinite_error);
+        if (temperature)
+            point.value += 273.15;
         points.push_back(std::move(point));
     }
     return BasinObservationData(std::move(points));
@@ -84,7 +104,7 @@ Eigen::VectorXd BasinObservationData::residuals_in_error_units(Eigen::VectorXd w
 
 LeastSquaresEvaluation
 BasinObservationData::evaluate_predictions(Eigen::VectorXd residuals, double tolerance,
-                                               Eigen::MatrixXd* jacobian) const {
+                                            Eigen::MatrixXd* jacobian) const {
     if (residuals.size() != size() || (jacobian && jacobian->rows() != residuals.size()))
         throw std::runtime_error("Unexpected basin observation or Jacobian dimensions");
     bool within_errors = tolerance > 0.0;
@@ -92,10 +112,10 @@ BasinObservationData::evaluate_predictions(Eigen::VectorXd residuals, double tol
         const auto& point = points()[static_cast<std::size_t>(i)];
         const double residual = residuals[i] - point.value;
         within_errors = within_errors && std::abs(residual) <= tolerance * point.error;
-        const double scale = point.error * group_scale(point.kind);
-        residuals[i] = residual / scale;
+        const double w = weights_[i];
+        residuals[i] = w * residual;
         if (jacobian)
-            jacobian->row(i) /= scale;
+            jacobian->row(i) *= w;
     }
     return {std::move(residuals), within_errors};
 }

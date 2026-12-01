@@ -417,53 +417,58 @@ void BasinForwardSolver::final_temperature_nodes(std::span<const double> T,
 
 Eigen::VectorXd BasinForwardSolver::solve_at_wells(std::span<const BasinWellSample> samples,
                                                    Eigen::MatrixXd* jacobian,
-                                                   BasinIntervalStats* totals) const {
+                                                   BasinIntervalStats* totals,
+                                                   const std::filesystem::path& output) const {
     DdmFields fields;
     if (jacobian)
         jacobian->setZero(samples.size(), parameter_space_.values().size());
     auto* ddm = jacobian ? &fields : nullptr;
     Eigen::VectorXd calculated(samples.size());
-    auto result = solve(
-        [&](const BasinSnapshot& snapshot) {
-            if (snapshot.epoch + 1 != configs().size())
-                return;
-            std::vector<double> node_T(final_grid_.cells.size() + final_grid_.columns.size());
-            final_temperature_nodes(snapshot.T, node_T, ddm);
-            Eigen::MatrixXd dRo;
-            if (ddm)
-                dRo = easy_ro_.reflectance_sensitivities(snapshot.I, snapshot.Ro, ddm->Z);
-            for (std::size_t i = 0; i < samples.size(); ++i) {
-                const auto& sample = samples[i];
-                double value = sample.constant;
-                for (std::size_t j = 0; j < sample.indices.size(); ++j) {
-                    const auto source = sample.indices[j];
-                    double field;
-                    if (sample.kind == BasinObservable::reflectance) {
-                        if (source >= snapshot.Ro.size())
-                            throw std::out_of_range("Invalid well reflectance index");
-                        field = snapshot.Ro[source];
-                    } else {
-                        field = source < snapshot.T.size() ? snapshot.T[source]
-                                                           : node_T.at(source - snapshot.T.size());
-                    }
-                    if (ddm) {
-                        const bool face = sample.kind == BasinObservable::temperature &&
-                                          source >= snapshot.T.size();
-                        const auto& derivatives = sample.kind == BasinObservable::reflectance
-                                                      ? dRo
-                                                      : (face ? ddm->face_S : ddm->S);
-                        jacobian->row(i) +=
-                            sample.weights[j] *
-                            derivatives.row(face ? source - snapshot.T.size() : source);
-                    }
-                    value += sample.weights[j] * field;
+    double sampling_s = 0.0;
+    const auto sample_wells = [&](const BasinSnapshot& snapshot) {
+        if (snapshot.epoch + 1 != configs().size())
+            return;
+        const auto start = Clock::now();
+        std::vector<double> node_T(final_grid_.cells.size() + final_grid_.columns.size());
+        final_temperature_nodes(snapshot.T, node_T, ddm);
+        Eigen::MatrixXd dRo;
+        if (ddm)
+            dRo = easy_ro_.reflectance_sensitivities(snapshot.I, snapshot.Ro, ddm->Z);
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            const auto& sample = samples[i];
+            double value = sample.constant;
+            for (std::size_t j = 0; j < sample.indices.size(); ++j) {
+                const auto source = sample.indices[j];
+                double field;
+                if (sample.kind == BasinObservable::reflectance) {
+                    if (source >= snapshot.Ro.size())
+                        throw std::out_of_range("Invalid well reflectance index");
+                    field = snapshot.Ro[source];
+                } else {
+                    field = source < snapshot.T.size() ? snapshot.T[source]
+                                                       : node_T.at(source - snapshot.T.size());
                 }
-                calculated[i] = value;
+                if (ddm) {
+                    const bool face = sample.kind == BasinObservable::temperature &&
+                                      source >= snapshot.T.size();
+                    const auto& derivatives = sample.kind == BasinObservable::reflectance
+                                                  ? dRo
+                                                  : (face ? ddm->face_S : ddm->S);
+                    jacobian->row(i) +=
+                        sample.weights[j] *
+                        derivatives.row(face ? source - snapshot.T.size() : source);
+                }
+                value += sample.weights[j] * field;
             }
-        },
-        false, ddm);
+            calculated[i] = value;
+        }
+        sampling_s = elapsed_seconds(start);
+    };
+    auto result = output.empty() ? solve(sample_wells, false, ddm)
+                                 : solve(output, sample_wells, ddm);
     if (totals) {
-        result.timings.sampling_s = std::exchange(result.timings.output_s, 0.0);
+        result.timings.sampling_s = sampling_s;
+        result.timings.output_s -= sampling_s;
         totals->timings += result.timings;
         totals->timesteps += result.timesteps;
         totals->nonlinear_iterations += result.nonlinear_iterations;

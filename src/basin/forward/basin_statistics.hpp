@@ -82,7 +82,7 @@ struct BasinInverseTimings {
     double optimization_s = 0.0;
     double progress_s = 0.0;
     double output_s = 0.0;
-    double final_forward_s = 0.0;
+    double additional_forward_s = 0.0;
     // Objective evaluations for residuals alone and for residuals with a Jacobian.
     std::array<BasinEvaluationStats, 2> evaluations{};
 };

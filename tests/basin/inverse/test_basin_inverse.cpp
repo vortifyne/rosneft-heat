@@ -92,7 +92,7 @@ TEST_P(BasinInverseSolver, RecoversKnownFluxHistoryFromSyntheticTemperatureAndRe
     int last_iteration = 0;
     const auto result = solve_basin_inverse(
         objective, request, [&](int iteration, int evaluation, const Eigen::VectorXd&,
-                                const Eigen::VectorXd& r) {
+                                const Eigen::VectorXd& r, bool) {
             EXPECT_GE(iteration, last_iteration);
             last_iteration = iteration;
             EXPECT_EQ(evaluation, ++evaluations);

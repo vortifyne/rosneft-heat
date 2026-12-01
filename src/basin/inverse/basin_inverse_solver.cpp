@@ -7,7 +7,7 @@
 
 LeastSquaresSolveResult solve_basin_inverse(BasinObjective& objective,
                                             const BasinInverseSolveRequest& request,
-                                            const BasinInverseObserver& observe) {
+                                            const LeastSquaresObserver& observe) {
     objective.reset_statistics();
     const auto& space = objective.parameter_space();
     const bool pounders = request.method == BasinInverseMethod::pounders;
@@ -25,8 +25,10 @@ LeastSquaresSolveResult solve_basin_inverse(BasinObjective& objective,
         .objective =
             [&](const Eigen::VectorXd& x, double tolerance, Eigen::MatrixXd* jacobian) {
                 if (pounders)
-                    return objective.evaluate(to_p(x), tolerance, nullptr, request.regularization);
-                return objective.evaluate(x, tolerance, jacobian, request.regularization);
+                    return objective.evaluate(to_p(x), tolerance, nullptr, request.regularization,
+                                              request.trial_output);
+                return objective.evaluate(x, tolerance, jacobian, request.regularization,
+                                          request.trial_output);
             },
     };
     Eigen::VectorXd initial = space.to_normalized(request.initial_parameters);
@@ -34,9 +36,9 @@ LeastSquaresSolveResult solve_basin_inverse(BasinObjective& objective,
         for (Eigen::Index i = initial.size() - 1; i > 0; --i)
             initial[i] = initial[i - 1] == 0.0 ? 1.0 : initial[i] / initial[i - 1];
     const auto report = [&](int iteration, int evaluation, const Eigen::VectorXd& x,
-                            const Eigen::VectorXd& residuals) {
+                            const Eigen::VectorXd& residuals, bool selected) {
         if (observe)
-            observe(iteration, evaluation, space.to_physical(to_p(x)), residuals);
+            observe(iteration, evaluation, space.to_physical(to_p(x)), residuals, selected);
     };
     auto result = pounders ? PoundersOptimizer{}.solve(problem, initial, request.optimization, report)
                            : GaussNewtonOptimizer{}.solve(problem, initial, request.optimization, report);

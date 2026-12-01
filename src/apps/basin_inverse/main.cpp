@@ -6,6 +6,7 @@
 #include "numerics/timing.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <exception>
 #include <filesystem>
@@ -25,6 +26,89 @@
 namespace {
 
 constexpr double default_initial_drop_fraction = 0.4;
+constexpr double default_error_percent = 2.0;
+
+struct FitMetrics {
+    std::size_t count = 0;
+    std::size_t within_error = 0;
+    double squared_error = 0.0;
+    double squared_relative_error = 0.0;
+};
+
+std::array<FitMetrics, 2> fit_metrics(std::span<const BasinObservation> points,
+                                     const Eigen::VectorXd& normalized) {
+    std::array<FitMetrics, 2> metrics{};
+    for (Eigen::Index i = 0; i < normalized.size(); ++i) {
+        const auto& point = points[static_cast<std::size_t>(i)];
+        auto& group = metrics[point.kind == BasinObservable::temperature ? 0 : 1];
+        const double e = normalized[i];
+        const double delta = point.error * e;
+        ++group.count;
+        group.within_error += std::abs(e) <= 1.0;
+        group.squared_error += delta * delta;
+        group.squared_relative_error += e * e;
+    }
+    return metrics;
+}
+
+void write_rmse(std::ostream& output, const FitMetrics& group, char separator) {
+    if (group.count == 0) {
+        output << "unavailable" << separator << "unavailable";
+        return;
+    }
+    const double count = static_cast<double>(group.count);
+    output << std::sqrt(group.squared_error / count) << separator
+           << std::sqrt(group.squared_relative_error / count);
+}
+
+void write_wells(std::ostream& output, std::span<const BasinObservation> points,
+                 const Eigen::VectorXd& normalized, const std::string& prefix = {}) {
+    Eigen::Index i = 0;
+    for (const auto& point : points) {
+        const bool temperature = point.kind == BasinObservable::temperature;
+        const double observed = point.value - (temperature ? 273.15 : 0.0);
+        const double e = normalized[i++];
+        output << prefix << (temperature ? "temperature" : "reflectance") << ',' << point.well
+               << ',' << point.x << ',' << point.z << ',' << observed
+               << ',' << observed + point.error * e << ',' << point.error << ',' << e << '\n';
+    }
+}
+
+struct TrialOutput {
+    explicit TrialOutput(const std::filesystem::path& output) {
+        if (output.empty())
+            return;
+        const auto stamp = Clock::now().time_since_epoch().count();
+        const auto path = output / (".forward-" + std::to_string(stamp));
+        if (!std::filesystem::create_directory(path))
+            throw std::runtime_error("Cannot create forward output cache: " + path.string());
+        directory = path;
+    }
+    ~TrialOutput() {
+        if (!directory.empty()) {
+            std::error_code error;
+            std::filesystem::remove_all(directory, error);
+        }
+    }
+
+    void record(bool initial, bool selected) {
+        if (directory.empty())
+            return;
+        const auto trial = directory / "trial";
+        if (initial)
+            std::filesystem::rename(trial, directory / "initial");
+        if (selected) {
+            std::filesystem::remove_all(directory / "selected");
+            if (!initial)
+                std::filesystem::rename(trial, directory / "selected");
+            result = directory / (initial ? "initial" : "selected");
+        }
+        std::filesystem::remove_all(trial);
+    }
+
+    std::filesystem::path directory;
+    std::filesystem::path result;
+};
 
 const char* termination(LeastSquaresStatus status) {
     switch (status) {
@@ -52,6 +136,8 @@ int main(int argc, char* argv[]) {
                                                                          : "pounders")
                   << "\nflux_init_aver=" << std::midpoint(flux_min, flux_max)
                   << "\nflux_init_diff=" << default_initial_drop_fraction * (flux_max - flux_min)
+                  << "\ntemperature_error_percent=" << default_error_percent
+                  << "\nvitrinite_error_percent=" << default_error_percent
                   << "\nregularization=" << request.regularization
                   << "\noptim_maxiter=" << request.optimization.maxiter
                   << "\noptim_maxfev=" << request.optimization.maxfev
@@ -65,6 +151,7 @@ int main(int argc, char* argv[]) {
                "[[--flux-init-aver mW/m2] [--flux-init-diff mW/m2] | --flux-init-csv csv] "
                "[--flux-init-guess1d --guess1d-x-coord m --guess1d-well name ...] "
                "[--optim-maxiter n] [--optim-maxfev n] "
+               "[--temperature-error-percent percent] [--vitrinite-error-percent percent] "
                "[--regularization alpha] [--residual-tol value] [--save-forward] "
                "[forward options...]\n";
         return 1;
@@ -75,6 +162,8 @@ int main(int argc, char* argv[]) {
         const std::filesystem::path output(argv[2]);
         BasinForwardSettings settings;
         BasinInverseSolveRequest request;
+        double temperature_error_percent = default_error_percent;
+        double vitrinite_error_percent = default_error_percent;
         std::optional<double> initial_average, initial_drop;
         std::optional<double> section_x;
         std::vector<std::string> section_wells;
@@ -120,6 +209,10 @@ int main(int argc, char* argv[]) {
                 request.optimization.maxiter = parse_basin_integer(value, 1);
             else if (option == "--optim-maxfev")
                 request.optimization.maxfev = parse_basin_integer(value, 1);
+            else if (option == "--temperature-error-percent")
+                temperature_error_percent = parse_basin_number(value);
+            else if (option == "--vitrinite-error-percent")
+                vitrinite_error_percent = parse_basin_number(value);
             else if (option == "--regularization")
                 request.regularization = std::stod(value);
             else if (option == "--residual-tol")
@@ -134,6 +227,8 @@ int main(int argc, char* argv[]) {
             throw std::invalid_argument("Section options require --flux-init-guess1d");
         if (index < argc)
             throw std::invalid_argument("Unknown option: " + std::string(argv[index]));
+        if (temperature_error_percent <= 0.0 || vitrinite_error_percent <= 0.0)
+            throw std::invalid_argument("Relative observation errors must be positive");
         const double qmin = flux_min / kMilliwattsPerWatt;
         const double qmax = flux_max / kMilliwattsPerWatt;
         if (!(qmin < qmax))
@@ -165,7 +260,9 @@ int main(int argc, char* argv[]) {
             std::cout << "Reading prepared input data...\n" << std::flush;
             stage_start = Clock::now();
             auto basin_input = BasinInput::read(input);
-            auto observations = BasinObservationData::read(input / "observations.csv");
+            auto observations = BasinObservationData::read(input / "observations.csv",
+                                                           temperature_error_percent,
+                                                           vitrinite_error_percent);
             timings.input_s = elapsed_seconds(stage_start);
             std::cout << "Prepared input read; building epoch grids...\n" << std::flush;
             std::optional<BasinForwardSolver1D> section;
@@ -215,18 +312,6 @@ int main(int argc, char* argv[]) {
                 else
                     ++reflectance_count;
             }
-            const auto count_within_errors = [points](const Eigen::VectorXd& r) {
-                int temperature = 0, reflectance = 0;
-                for (std::size_t j = 0; j < points.size(); ++j) {
-                    if (std::abs(r[j]) > 1.0)
-                        continue;
-                    if (points[j].kind == BasinObservable::temperature)
-                        ++temperature;
-                    else
-                        ++reflectance;
-                }
-                return std::pair{temperature, reflectance};
-            };
             std::cout << "Starting inversion: " << request.initial_parameters.size()
                       << " parameters; T observations=" << temperature_count
                       << "; Ro observations=" << reflectance_count << '\n'
@@ -234,65 +319,129 @@ int main(int argc, char* argv[]) {
             std::ofstream progress(output / "progress.csv");
             progress << "iteration,evaluation,objective,max_normalized_residual,"
                         "temperature_in_tolerance,temperature_count,"
-                        "reflectance_in_tolerance,reflectance_count,elapsed_s\n"
+                        "reflectance_in_tolerance,reflectance_count,elapsed_s,"
+                        "temperature_rmse_c,temperature_rmse_error_units,"
+                        "vitrinite_rmse_pp,vitrinite_rmse_error_units\n"
                      << std::setprecision(17);
+            constexpr auto well_header =
+                "kind,well,x,z,observed,calculated,error,normalized_residual\n";
+            std::ofstream well_history(output / "well_history.csv");
+            well_history << "profile," << well_header << std::setprecision(17);
+            std::vector<Eigen::VectorXd> flux_history;
+            Eigen::VectorXd initial_normalized;
+            TrialOutput trial(save_forward ? output : std::filesystem::path{});
+            if (save_forward) {
+                request.trial_output = trial.directory / "trial";
+                objective.forward_solver().set_intermediate_snapshots(settings.intermediate_snapshots);
+            }
             stage_start = Clock::now();
             const auto result = solve_basin_inverse(
-                objective, request, [&](int iteration, int evaluation, const Eigen::VectorXd&,
-                                        const Eigen::VectorXd& r) {
+                objective, request, [&](int iteration, int evaluation, const Eigen::VectorXd& flux,
+                                        const Eigen::VectorXd& r, bool selected) {
                     const auto progress_start = Clock::now();
                     const double elapsed = elapsed_seconds(start);
                     const double value = least_squares_objective(r);
-                    const auto normalized = objective.residuals_in_error_units(r);
-                    const auto [temperature_inside, reflectance_inside] =
-                        count_within_errors(normalized);
-                    progress << iteration << ',' << evaluation << ',' << value << ','
-                             << normalized.lpNorm<Eigen::Infinity>() << ',' << temperature_inside
-                             << ',' << temperature_count << ',' << reflectance_inside << ','
-                             << reflectance_count << ',' << elapsed << '\n'
-                             << std::flush;
+                    const auto normalized = objective.observations().residuals_in_error_units(r);
+                    const auto [temperature, vitrinite] = fit_metrics(points, normalized);
+                    const double max_error = normalized.lpNorm<Eigen::Infinity>();
+                    progress << iteration << ',' << evaluation << ',' << value << ',' << max_error
+                             << ',' << temperature.within_error << ',' << temperature.count << ','
+                             << vitrinite.within_error << ',' << vitrinite.count << ',' << elapsed
+                             << ',';
+                    write_rmse(progress, temperature, ',');
+                    progress << ',';
+                    write_rmse(progress, vitrinite, ',');
+                    progress << '\n' << std::flush;
                     std::cout << "Iteration " << iteration << ", forward " << evaluation
-                              << ": objective=" << value
-                              << "; max residual=" << normalized.lpNorm<Eigen::Infinity>()
-                              << "; T=" << temperature_inside << '/' << temperature_count
-                              << "; Ro=" << reflectance_inside << '/' << reflectance_count
-                              << "; elapsed=" << elapsed << " s\n"
-                              << std::flush;
+                              << ": objective=" << value << "; max residual=" << max_error
+                              << "; T=" << temperature.within_error << '/' << temperature.count
+                              << "; Ro=" << vitrinite.within_error << '/' << vitrinite.count
+                              << "; RMSE (native/error units) T=";
+                    write_rmse(std::cout, temperature, '/');
+                    std::cout << " Ro=";
+                    write_rmse(std::cout, vitrinite, '/');
+                    std::cout << "; elapsed=" << elapsed << " s\n" << std::flush;
+                    flux_history.push_back(flux);
+                    write_wells(well_history, points, normalized,
+                                "eval_" + std::to_string(evaluation) + ',');
+                    well_history.flush();
+                    if (!progress || !well_history)
+                        throw std::runtime_error("Cannot write inverse history");
+                    const bool initial_here =
+                        initial_normalized.size() == 0 && flux.isApprox(request.initial_parameters);
+                    if (initial_here)
+                        initial_normalized = normalized;
+                    trial.record(initial_here, selected);
                     timings.progress_s += elapsed_seconds(progress_start);
                 });
             timings.optimization_s = elapsed_seconds(stage_start);
             timings.evaluations = objective.evaluation_statistics();
+
+            const auto initial_output = trial.directory / "initial";
+            if (initial_normalized.size() == 0) {
+                std::cout << "Calculating wells for the initial flux without DDM\n" << std::flush;
+                stage_start = Clock::now();
+                const auto p = objective.parameter_space().to_normalized(request.initial_parameters);
+                auto evaluation = objective.evaluate(p, 0.0, nullptr, 0.0,
+                                                     save_forward ? initial_output
+                                                                  : std::filesystem::path{});
+                initial_normalized =
+                    objective.observations().residuals_in_error_units(std::move(evaluation.residuals));
+                timings.additional_forward_s += elapsed_seconds(stage_start);
+            }
+
             stage_start = Clock::now();
             const auto& parameters = result.parameters;
-            const auto normalized = objective.residuals_in_error_units(result.residuals);
-            const auto [temperature_inside, reflectance_inside] = count_within_errors(normalized);
+            const auto normalized = objective.observations().residuals_in_error_units(result.residuals);
+            const auto [temperature, vitrinite] = fit_metrics(points, normalized);
             auto& final_forward = objective.forward_solver();
             final_forward.set_parameters(parameters);
             write_basin_parameters(output / "parameters.csv", final_forward.parameter_space());
             std::ofstream comparison(output / "observations.csv");
-            comparison << "kind,well,x,z,observed,calculated,error,normalized_residual\n"
-                       << std::setprecision(17);
-            Eigen::Index i = 0;
-            for (const auto& point : points) {
-                const bool temperature = point.kind == BasinObservable::temperature;
-                const double observed = point.value - (temperature ? 273.15 : 0.0);
-                comparison << (temperature ? "temperature" : "reflectance") << ',' << point.well
-                           << ',' << point.x << ',' << point.z << ',' << observed << ','
-                           << observed + point.error * normalized[i] << ',' << point.error << ','
-                           << normalized[i] << '\n';
-                ++i;
+            comparison << well_header << std::setprecision(17);
+            write_wells(comparison, points, normalized);
+            write_wells(well_history, points, initial_normalized, "initial,");
+            write_wells(well_history, points, normalized, "final,");
+
+            std::ofstream flux_output(output / "flux_history.csv");
+            flux_output << "age_ma,initial";
+            for (std::size_t i = 0; i < flux_history.size(); ++i)
+                flux_output << ",eval_" << i + 1;
+            flux_output << ",final\n" << std::setprecision(17);
+            const auto& ages = final_forward.parameter_space().ages_ma();
+            for (Eigen::Index i = 0; i < parameters.size(); ++i) {
+                flux_output << ages[static_cast<std::size_t>(i)] << ','
+                            << request.initial_parameters[i] * kMilliwattsPerWatt;
+                for (const auto& flux : flux_history)
+                    flux_output << ',' << flux[i] * kMilliwattsPerWatt;
+                flux_output << ',' << parameters[i] * kMilliwattsPerWatt << '\n';
+            }
+
+            if (save_forward) {
+                constexpr auto options = std::filesystem::copy_options::recursive |
+                                         std::filesystem::copy_options::overwrite_existing;
+                std::filesystem::copy(initial_output, output / "initial_forward", options);
+                std::filesystem::copy(trial.result, output / "forward", options);
+                std::cout << "Saved initial and final forward fields\n" << std::flush;
             }
             std::ofstream summary(output / "summary.txt");
             write_basin_forward_settings(summary, settings);
             summary << "flux_min=" << flux_min << "\nflux_max=" << flux_max
+                    << "\nmethod="
+                    << (request.method == BasinInverseMethod::pounders ? "pounders" : "gauss-newton")
+                    << "\noptim_maxiter=" << request.optimization.maxiter
+                    << "\noptim_maxfev=" << request.optimization.maxfev
+                    << "\nresidual_tol=" << request.optimization.residual_tolerance
+                    << "\ntemperature_error_percent=" << temperature_error_percent
+                    << "\nvitrinite_error_percent=" << vitrinite_error_percent
+                    << "\nregularization=" << request.regularization
                     << "\ntermination=" << termination(result.status)
                     << "\nparameters=" << parameters.size() << "\nobservations=" << points.size()
-                    << "\nregularization=" << request.regularization
                     << "\nobjective=" << result.objective
                     << "\nmax_normalized_residual=" << normalized.lpNorm<Eigen::Infinity>()
-                    << "\ntemperature_in_tolerance=" << temperature_inside
+                    << "\ntemperature_in_tolerance=" << temperature.within_error
                     << "\ntemperature_count=" << temperature_count
-                    << "\nreflectance_in_tolerance=" << reflectance_inside
+                    << "\nreflectance_in_tolerance=" << vitrinite.within_error
                     << "\nreflectance_count=" << reflectance_count
                     << "\niterations=" << result.iterations
                     << "\nforward_evaluations=" << result.function_evaluations
@@ -300,20 +449,21 @@ int main(int argc, char* argv[]) {
             std::cout << "Finished: " << termination(result.status)
                       << "; objective=" << result.objective
                       << "; max residual=" << normalized.lpNorm<Eigen::Infinity>()
-                      << "; T=" << temperature_inside << '/' << temperature_count
-                      << "; Ro=" << reflectance_inside << '/' << reflectance_count << '\n';
+                      << "; T=" << temperature.within_error << '/' << temperature_count
+                      << "; Ro=" << vitrinite.within_error << '/' << reflectance_count
+                      << "; RMSE (native/error units) T=";
+            write_rmse(std::cout, temperature, '/');
+            std::cout << " Ro=";
+            write_rmse(std::cout, vitrinite, '/');
+            std::cout << '\n' << std::flush;
             summary.close();
             comparison.close();
             progress.close();
-            if (!summary || !comparison || !progress)
+            well_history.close();
+            flux_output.close();
+            if (!summary || !comparison || !progress || !well_history || !flux_output)
                 throw std::runtime_error("Cannot write inverse results");
             timings.output_s += elapsed_seconds(stage_start);
-            if (save_forward) {
-                std::cout << "Saving forward fields for recovered heat flux...\n" << std::flush;
-                final_forward.set_intermediate_snapshots(settings.intermediate_snapshots);
-                timings.final_forward_s = final_forward.solve(output / "forward").timings.total_s;
-                std::cout << "Recovered forward fields saved\n" << std::flush;
-            }
         }
         stage_start = Clock::now();
         PetscFinalize();

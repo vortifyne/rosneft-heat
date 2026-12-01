@@ -43,7 +43,8 @@ public:
     // Optional Jacobian of the sampled T and Ro with respect to normalized flux parameters.
     [[nodiscard]] Eigen::VectorXd solve_at_wells(std::span<const BasinWellSample> samples,
                                                  Eigen::MatrixXd* jacobian = nullptr,
-                                                 BasinIntervalStats* totals = nullptr) const;
+                                                 BasinIntervalStats* totals = nullptr,
+                                                 const std::filesystem::path& output = {}) const;
     [[nodiscard]] BasinForwardResult solve(const std::filesystem::path& output_directory,
                                            const BasinObserver& observe = {}) const;
 
@@ -57,6 +58,8 @@ private:
                                                       BasinTimings& timings) const;
     [[nodiscard]] BasinForwardResult solve(const BasinObserver& observe, bool configuration_output,
                                            DdmFields* ddm = nullptr) const;
+    [[nodiscard]] BasinForwardResult solve(const std::filesystem::path& output,
+                                           const BasinObserver& observe, DdmFields* ddm) const;
 
     struct EpochData {
         ColEpochGrid mesh;

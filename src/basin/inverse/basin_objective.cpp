@@ -135,16 +135,13 @@ BasinForwardSolver& BasinObjective::forward_solver() noexcept {
     return forward_;
 }
 
-Eigen::VectorXd BasinObjective::residuals_in_error_units(Eigen::VectorXd weighted) const {
-    return observations_.residuals_in_error_units(std::move(weighted));
-}
-
 LeastSquaresEvaluation BasinObjective::evaluate(const Eigen::VectorXd& p, double tolerance,
-                                                Eigen::MatrixXd* jacobian, double regularization) {
+                                                Eigen::MatrixXd* jacobian, double regularization,
+                                                const std::filesystem::path& output) {
     const auto start = Clock::now();
     auto& stats = evaluations_[jacobian != nullptr];
     forward_.set_parameters(parameter_space().to_physical(p));
-    Eigen::VectorXd residuals = forward_.solve_at_wells(interpolation_, jacobian, &stats.forward);
+    Eigen::VectorXd residuals = forward_.solve_at_wells(interpolation_, jacobian, &stats.forward, output);
     auto evaluation = observations_.evaluate_predictions(std::move(residuals), tolerance, jacobian);
     parameter_space().append_laplacian_penalty(regularization, p, evaluation.residuals, jacobian);
     ++stats.count;

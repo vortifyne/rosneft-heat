@@ -20,7 +20,8 @@ struct BasinObservation {
 class BasinObservationData {
 public:
     explicit BasinObservationData(std::vector<BasinObservation> points);
-    static BasinObservationData read(const std::filesystem::path& path);
+    static BasinObservationData read(const std::filesystem::path& path,
+                                     double temperature_error_percent, double vitrinite_error_percent);
 
     [[nodiscard]] Eigen::Index size() const noexcept;
     [[nodiscard]] std::span<const BasinObservation> points() const noexcept;
@@ -33,6 +34,7 @@ public:
 private:
     [[nodiscard]] double group_scale(BasinObservable kind) const noexcept;
     std::vector<BasinObservation> points_;
+    Eigen::VectorXd weights_;
     double temperature_scale_;
     double reflectance_scale_;
 };

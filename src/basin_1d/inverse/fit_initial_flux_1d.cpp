@@ -36,7 +36,7 @@ Eigen::VectorXd fit_initial_flux_1d(const BasinForwardSolver1D& section,
     // Full Gauss–Newton steps can increase the residual; keep the best evaluated start.
     const auto result = GaussNewtonOptimizer{}.solve(
         problem, best, options,
-        [&](int, int, const Eigen::VectorXd& p, const Eigen::VectorXd& residuals) {
+        [&](int, int, const Eigen::VectorXd& p, const Eigen::VectorXd& residuals, bool) {
             const double value = least_squares_objective(residuals);
             if (value < best_objective) {
                 best = p;

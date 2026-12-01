@@ -151,9 +151,9 @@ def main(read_layers=_load_property_xlsx) -> None:
             well = title.split(" (")[0]
             for z, value in frame.iloc[:, column:column + 2].dropna().itertuples(index=False, name=None):
                 observation_rows.append((kind, well, f"{x:.15g}", f"{z:.17g}",
-                                         f"{value:.17g}", f"{0.02 * abs(value):.17g}"))
+                                         f"{value:.17g}"))
     if observation_rows:
-        write_csv(arguments.output / "observations.csv", ("kind", "well", "x", "z", "value", "error"),
+        write_csv(arguments.output / "observations.csv", ("kind", "well", "x", "z", "value"),
                   observation_rows)
 
     print(f"prepared={arguments.output} configurations={len(ages)} layers={len(layer_ids)} observations={len(observation_rows)}")

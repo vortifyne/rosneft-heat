@@ -16,11 +16,11 @@ tools/run_basin_from_xlsx.sh path/to/input result
 
 Настройки сетки, решателей и вывода перечислены в [справочнике опций](../reference/drafts/algorithm-options.md).
 Опция `--flux-csv` позволяет передать готовую историю базального потока, например
-`inverse_result/parameters.csv`.
+`inverse_result/internal/parameters.csv`.
 
 Скрипт выдаёт `Temperature.xlsx` (°C) и `Sweeney_Burnham_1990_EASY_Ro.xlsx` (%Ro)
-на исходной геометрии для всех возрастов. Снимки полей — в `snapshots/`,
-настройки и статистика — в `summary.txt` и `timings.txt`.
+на исходной геометрии для всех возрастов. Снимки полей — в `internal/snapshots/`,
+настройки и статистика — в `internal/configuration.json`, `internal/status.json` и `internal/timings.txt`.
 В новых снимках `CGRID003` на контакте слоёв сохраняются отдельные значения
 %Ro с каждой стороны. Просмотрщик также открывает снимки `CGRID001` и `CGRID002`.
 
@@ -53,11 +53,11 @@ uv run --frozen python tools/compare_basin_results.py reference result --save co
 ### 1. Запуск
 
 ```bash
-tools/run_basin_from_xlsx.sh --inverse local/inverse_problem_data/data inverse_result --snapshots final
+tools/run_basin_from_xlsx.sh --inverse local/inverse-problem-data/data inverse_result
 ```
 
-`--inverse` ставится перед путями. Подбирается история потока снизу;
-в консоли видны итерация, целевая функция и число измерений T и Ro в пределах погрешности.
+`--inverse` ставится перед путями. В консоли видны итерация, целевая функция,
+число попаданий в допуск и RMSE отдельно для T и Ro.
 
 Границы потока, начальное приближение и настройки оптимизатора описаны
 в [справочнике опций](../reference/drafts/algorithm-options.md).
@@ -98,7 +98,7 @@ age_ma,basal_heat_flux_mw_m2
 значение потока за шаг, а для температуры на подошве — поток на конец шага.
 Без CSV узлы совпадают с границами эпох. Поток линейно уменьшается от
 `flux-init-aver + flux-init-diff/2` до `flux-init-aver - flux-init-diff/2`.
-В `parameters.csv` сохраняются все узлы подбора. Этот файл можно передать прямому
+В `internal/parameters.csv` сохраняются все узлы подбора. Этот файл можно передать прямому
 решателю через `--flux-csv`. В XLSX поток интерполируется на возраста исходной геометрии.
 
 Начальный профиль задают `--flux-init-aver` и `--flux-init-diff` либо `--flux-init-csv`.
@@ -114,14 +114,14 @@ tools/run_basin_inverse.sh prepared-input inverse_result --flux-init-guess1d --g
 Гаусс–Ньютон подбирает поток по наблюдениям выбранных скважин в пределах сечения.
 Лимиты и допуск применяются к каждому подбору отдельно. В 2D передаётся профиль с
 наименьшим достигнутым значением 1D-функции. Если точек в сечении нет, используется заданный начальный
-профиль. Фактический старт записывается в `initial_parameters.csv`. Для 2D используются все исходные наблюдения.
+профиль. Фактический старт записывается в `internal/initial_parameters.csv`. Для 2D используются все исходные наблюдения.
 
 Опции PETSc также идут в конце.
 У POUNDERS итерация 0 строит начальную модель и требует нескольких прямых расчётов.
-После подбора скрипт выполняет итоговый прямой расчёт в `forward/` и выдаёт две
-XLSX с полями и `Heat_Flow_Basal.xlsx` с найденным потоком на исходной геометрии.
-Результат: `parameters.csv` — найденный поток, `observations.csv` — сравнение с измерениями,
-`progress.csv` — ход подбора, `summary.txt` — итог.
+Скрипт сохраняет в `initial_solution/` и `final_solution/` по три XLSX
+с температурой, Ro и базальным потоком на исходной геометрии.
+В `internal/` файлы `flux_history.csv`, `well_history.csv` и `progress.csv`
+связывают потоки, прогнозы по скважинам и метрики по номерам вычислений.
 
 ### 2. Визуализация
 
@@ -136,7 +136,7 @@ uv run --frozen python tools/view_basin_inverse.py inverse_result
 Поля итогового расчёта:
 
 ```bash
-uv run --frozen python tools/view_basin_snapshots.py inverse_result/forward --field reflectance --observations inverse_result/observations.csv
+uv run --frozen python tools/view_basin_snapshots.py inverse_result/internal/forward --field reflectance --observations inverse_result/internal/input/observations.csv
 ```
 
 Опции и значения по умолчанию — как при визуализации прямой задачи.

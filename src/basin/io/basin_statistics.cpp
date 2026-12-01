@@ -174,10 +174,10 @@ void write_basin_inverse_statistics(std::ostream& output, const BasinInverseTimi
     row(2, "Progress output", t.progress_s);
     row(2, "Optimizer work", std::max(0.0, t.optimization_s - evaluation_s - t.progress_s));
     row(1, "Output", t.output_s);
-    row(1, "Final forward run and field output", t.final_forward_s);
+    row(1, "Additional forward runs", t.additional_forward_s);
     row(1, "Other", std::max(0.0, t.total_s - t.initialization_s - t.input_s - t.setup_s -
                                     t.initial_guess_s - t.optimization_s - t.output_s -
-                                    t.final_forward_s));
+                                    t.additional_forward_s));
     output << "\nEvaluations without Jacobian: " << t.evaluations[0].count
            << "\nEvaluations with Jacobian: " << t.evaluations[1].count << '\n';
     for (std::size_t i = 0; i < t.evaluations.size(); ++i) {

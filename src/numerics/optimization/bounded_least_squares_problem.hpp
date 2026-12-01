@@ -64,6 +64,6 @@ struct [[nodiscard]] LeastSquaresSolveResult {
     }
 };
 
-// Optimizer iteration, residual evaluation, parameters, residuals.
+// Iteration, evaluation, parameters, residuals, and whether this becomes the result.
 using LeastSquaresObserver =
-    std::function<void(int, int, const Eigen::VectorXd&, const Eigen::VectorXd&)>;
+    std::function<void(int, int, const Eigen::VectorXd&, const Eigen::VectorXd&, bool)>;

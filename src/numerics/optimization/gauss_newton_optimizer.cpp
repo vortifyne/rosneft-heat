@@ -137,7 +137,7 @@ LeastSquaresSolveResult GaussNewtonOptimizer::solve(const BoundedLeastSquaresPro
             throw std::runtime_error("Non-finite least-squares evaluation");
         const int evaluations = iteration + 1;
         if (observe)
-            observe(iteration, evaluations, x, r);
+            observe(iteration, evaluations, x, r, true);
         const auto finish = [&](LeastSquaresStatus status) {
             return LeastSquaresSolveResult{status,    std::move(x), std::move(r),
                                            objective, iteration,    evaluations};

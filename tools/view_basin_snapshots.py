@@ -33,10 +33,13 @@ def main() -> None:
     parser.add_argument("--observations", type=Path, help="CSV with well coordinates and depths")
     parser.add_argument("--save", type=Path, help="Save the plot instead of opening a window")
     arguments = parser.parse_args()
-    paths = sorted((arguments.directory / "snapshots").glob("snapshot_*.cgrd"),
+    folder = arguments.directory / "snapshots"
+    if (arguments.directory / "internal/snapshots").is_dir():
+        folder = arguments.directory / "internal/snapshots"
+    paths = sorted(folder.glob("snapshot_*.cgrd"),
                    key=lambda path: tuple(map(int, re.findall(r"\d+", path.stem))))
     if not paths:
-        parser.error(f"No snapshot_*.cgrd files found in {arguments.directory / 'snapshots'}")
+        parser.error(f"No snapshot_*.cgrd files found in {folder}")
     snapshots = [read_snapshot(path) for path in paths]
     key = arguments.field
     initial = len(snapshots) - 1 if arguments.observations else 0

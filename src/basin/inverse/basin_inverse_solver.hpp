@@ -3,8 +3,6 @@
 #include "basin/inverse/basin_objective.hpp"
 #include "numerics/optimization/bounded_least_squares_problem.hpp"
 
-#include <functional>
-
 enum class BasinInverseMethod {
     pounders,
     gauss_newton
@@ -20,14 +18,10 @@ struct BasinInverseSolveRequest {
                                           .residual_tolerance = 1.0};
     BasinInverseMethod method = BasinInverseMethod::gauss_newton;
     double regularization = 0.0;
+    std::filesystem::path trial_output{};
 };
-
-// Optimizer iteration, forward evaluation, physical parameters, weighted data and penalty
-// residuals.
-using BasinInverseObserver =
-    std::function<void(int, int, const Eigen::VectorXd&, const Eigen::VectorXd&)>;
 
 // The returned parameters are basal heat fluxes in W/m².
 [[nodiscard]] LeastSquaresSolveResult solve_basin_inverse(
     BasinObjective& objective, const BasinInverseSolveRequest& request,
-    const BasinInverseObserver& observe = {});
+    const LeastSquaresObserver& observe = {});

@@ -117,14 +117,15 @@ PetscErrorCode evaluate_residual(Tao tao, Vec px, Vec pr, void* raw_context) {
         // TAO POUNDERS sums squared residuals, so scale its private copy to obtain half the sum.
         check_petsc(VecScale(pr, 1.0 / std::numbers::sqrt2), "Failed to scale POUNDERS residuals");
         ++context->evaluations;
+        const double objective = least_squares_objective(r);
+        const bool selected = (within_errors && !context->within_errors) ||
+                              (within_errors == context->within_errors && objective < context->objective);
         if (*context->observer) {
             PetscInt iteration = 0;
             check_petsc(TaoGetIterationNumber(tao, &iteration), "Failed to get POUNDERS iteration");
-            (*context->observer)(static_cast<int>(iteration), context->evaluations, x, r);
+            (*context->observer)(static_cast<int>(iteration), context->evaluations, x, r, selected);
         }
-        const double objective = least_squares_objective(r);
-        if ((within_errors && !context->within_errors) ||
-            (within_errors == context->within_errors && objective < context->objective)) {
+        if (selected) {
             context->parameters = std::move(x);
             context->residuals = std::move(r);
             context->objective = objective;
