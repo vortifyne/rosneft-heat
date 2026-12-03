@@ -21,8 +21,8 @@ LinearSolveResult failure(LinearSolveStatus status, int iterations = 0) {
     };
 }
 
-bool matrix_values_are_finite(const SparseMatrix::CscNativeType& matrix) {
-    for (SparseMatrix::Index index = 0; index < matrix.nonZeros(); ++index) {
+bool matrix_values_are_finite(const CscMatrix& matrix) {
+    for (Eigen::Index index = 0; index < matrix.nonZeros(); ++index) {
         if (!std::isfinite(matrix.valuePtr()[index])) {
             return false;
         }
@@ -31,36 +31,42 @@ bool matrix_values_are_finite(const SparseMatrix::CscNativeType& matrix) {
 }
 
 template <typename Dense>
-LinearSolveResult solve_columns_in_place(const SparseMatrix& A, Dense& rhs) {
-    if (A.storage_order() != SparseStorageOrder::csc || !A.is_compressed() || A.rows() == 0 ||
-        A.rows() != A.cols() || A.rows() != rhs.rows() || rhs.cols() == 0 || !rhs.allFinite()) {
+LinearSolveResult solve_columns_in_place(const CscMatrix& A, Dense& rhs,
+                                         LinearTimings* timings = nullptr) {
+    if (!A.isCompressed() || A.rows() == 0 || A.rows() != A.cols() || A.rows() != rhs.rows() ||
+        rhs.cols() == 0 || !rhs.allFinite()) {
         return failure(LinearSolveStatus::invalid_input);
     }
 
-    const auto& native_matrix = A.native_csc();
-    if (!matrix_values_are_finite(native_matrix)) {
+    if (!matrix_values_are_finite(A)) {
         return failure(LinearSolveStatus::invalid_input);
     }
 
-    Eigen::UmfPackLU<SparseMatrix::CscNativeType> solver;
-    solver.compute(native_matrix);
+    Eigen::UmfPackLU<CscMatrix> solver;
+    auto start = timings ? Clock::now() : Clock::time_point{};
+    solver.compute(A);
+    if (timings)
+        timings->setup_s += elapsed_seconds(start);
 
     if (solver.info() != Eigen::Success) {
         return failure(LinearSolveStatus::factorization_failed);
     }
 
+    start = timings ? Clock::now() : Clock::time_point{};
     double residual_norm = 0.0;
     Eigen::VectorXd solution(A.rows());
     for (Eigen::Index j = 0; j < rhs.cols(); ++j) {
         // Eigen's solve expression discards the per-column UMFPACK status.
         if (!solver._solve_impl(rhs.col(j), solution))
             return failure(LinearSolveStatus::solve_failed, kDirectSolveIterations);
-        const double norm = (native_matrix * solution - rhs.col(j)).norm();
+        const double norm = (A * solution - rhs.col(j)).norm();
         if (!std::isfinite(norm) || !solution.allFinite())
             return failure(LinearSolveStatus::nonfinite_solution, kDirectSolveIterations);
         residual_norm = std::max(residual_norm, norm);
         rhs.col(j) = solution;
     }
+    if (timings)
+        timings->solve_s += elapsed_seconds(start);
     return {
         .status = LinearSolveStatus::converged,
         .iterations = kDirectSolveIterations,
@@ -69,17 +75,21 @@ LinearSolveResult solve_columns_in_place(const SparseMatrix& A, Dense& rhs) {
 }
 } // namespace
 
-LinearSolveResult UmfpackLinearSolver::solve(const SparseMatrix& A, const Vector& b, Vector& x,
-                                             const LinearSolveRequest&) {
-    Vector candidate = b;
-    const auto result = solve_columns_in_place(A, candidate.native());
+LinearSolveResult UmfpackLinearSolver::solve(const Matrix& A, const Eigen::VectorXd& b,
+                                             Eigen::VectorXd& x, const LinearSolveRequest&) {
+    const auto* csc = std::get_if<CscMatrix>(&A);
+    if (!csc)
+        return failure(LinearSolveStatus::invalid_input);
+    Eigen::VectorXd candidate = b;
+    const auto result = solve_columns_in_place(*csc, candidate);
     if (result.status == LinearSolveStatus::converged)
         x = std::move(candidate);
     return result;
 }
 
-Eigen::MatrixXd UmfpackLinearSolver::solve_columns(const SparseMatrix& A, Eigen::MatrixXd rhs) {
-    const auto result = solve_columns_in_place(A, rhs);
+Eigen::MatrixXd UmfpackLinearSolver::solve_columns(const CscMatrix& A, Eigen::MatrixXd rhs,
+                                                  LinearTimings* timings) {
+    const auto result = solve_columns_in_place(A, rhs, timings);
     if (result.status != LinearSolveStatus::converged)
         throw std::runtime_error("UMFPACK multiple-RHS solve failed, status " +
                                  std::to_string(static_cast<int>(result.status)));

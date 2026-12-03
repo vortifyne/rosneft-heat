@@ -24,21 +24,21 @@ void LeastSquaresSolveRequest::validate() const {
         throw std::invalid_argument("Residual tolerance must be finite and non-negative");
 }
 
-void BoundedLeastSquaresProblem::validate(const Vector& x0) const {
-    if (lower_bounds.empty()) {
+void BoundedLeastSquaresProblem::validate(const Eigen::VectorXd& x0) const {
+    if (lower_bounds.size() == 0) {
         throw std::invalid_argument("Least-squares problem must have at least one parameter");
     }
     if (lower_bounds.size() != upper_bounds.size() || lower_bounds.size() != x0.size()) {
         throw std::invalid_argument("Parameter vectors and bound vectors must have the same size");
     }
-    if (!lower_bounds.all_finite() || !upper_bounds.all_finite() || !x0.all_finite()) {
+    if (!lower_bounds.allFinite() || !upper_bounds.allFinite() || !x0.allFinite()) {
         throw std::invalid_argument("Parameters and bounds must be finite");
     }
     if (residual_count <= 0) {
         throw std::invalid_argument("Least-squares problem must have at least one residual");
     }
 
-    for (Vector::Index index = 0; index < x0.size(); ++index) {
+    for (Eigen::Index index = 0; index < x0.size(); ++index) {
         if (!(lower_bounds[index] < upper_bounds[index])) {
             throw std::invalid_argument("Parameter bounds must be strictly increasing");
         }
@@ -48,15 +48,16 @@ void BoundedLeastSquaresProblem::validate(const Vector& x0) const {
     }
 }
 
-LeastSquaresEvaluation BoundedLeastSquaresProblem::evaluate(const Vector& x, double tolerance,
+LeastSquaresEvaluation BoundedLeastSquaresProblem::evaluate(const Eigen::VectorXd& x,
+                                                            double tolerance,
                                                             Eigen::MatrixXd* jacobian) const {
     if (objective)
         return objective(x, tolerance, jacobian);
     if (jacobian || !residual_function)
         throw std::invalid_argument("Missing least-squares evaluation for this optimizer");
-    Vector r = residual_function(x);
+    Eigen::VectorXd r = residual_function(x);
     if (r.size() != residual_count)
         throw std::runtime_error("Invalid least-squares residual count");
-    const bool within_errors = tolerance > 0.0 && r.infinity_norm() <= tolerance;
+    const bool within_errors = tolerance > 0.0 && r.lpNorm<Eigen::Infinity>() <= tolerance;
     return {std::move(r), within_errors};
 }

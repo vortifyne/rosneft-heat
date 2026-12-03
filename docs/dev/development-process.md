@@ -7,14 +7,13 @@
 ```bash
 make docker-image
 make docker-release
-make docker-test MODEL=ON
+make docker-test
 ```
 
 Образ собирается один раз. Программы `basin_forward_solver` и `basin_inverse_solver`
 находятся в `build/docker/release/`.
 Для отладочной сборки используется `make docker-debug`, число параллельных заданий задаётся
-через `JOBS`. Без `MODEL=ON` модельная задача не собирается; тесты включаются целью `docker-test`.
-Три группы тестов проверяют общие методы, бассейновую и модельную задачи.
+через `JOBS`. Цель `docker-test` запускает тесты бассейновой задачи.
 Проверки Python запускаются отдельно: `uv run --frozen python -m unittest discover -s tests/tools`.
 
 Цели `local-release` и `local-test` собирают код без Docker. Для них нужны компилятор C++20,
@@ -40,8 +39,7 @@ CMake, Ninja, PETSc и MPI; путь к vcpkg задаётся переменн�
 - `basin_heat_inverse` — параметры потока, наблюдения и подбор через общий оптимизатор.
 - `basin_forward_app` и `basin_inverse_app` — исполняемые программы `basin_*_solver`.
 
-`src/numerics/` не зависит от физической задачи. В `src/model/` находится отдельная модельная
-задача для проверки общих методов. Геометрия и описание сеток эпох готовятся один раз;
+`src/numerics/` не зависит от физической задачи. Геометрия и описание сеток эпох готовятся один раз;
 `set_parameters()` меняет поток, `solve()` начинает новый расчёт с начального состояния.
 
 ## Проверка изменений

@@ -18,7 +18,6 @@
         },
         "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed/local/${presetName}",
         "BUILD_TESTING": "OFF",
-        "HEAT_BUILD_MODEL": "OFF",
         "HEAT_BUILD_BENCHMARKS": "OFF"
       }
     },

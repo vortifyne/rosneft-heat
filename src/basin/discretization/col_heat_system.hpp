@@ -4,10 +4,9 @@
 #include "basin/physics/thermal_properties.hpp"
 #include "numerics/nonlinear/nonlinear_system.hpp"
 #include "numerics/time/semi_discrete_system.hpp"
-#include "numerics/timing.hpp"
 
+#include <iterator>
 #include <span>
-#include <vector>
 
 class ColHeatSystem final : public SemiDiscreteSystem, public NonlinearSystem {
 public:
@@ -20,63 +19,37 @@ public:
                   std::span<const LithotypeProperties* const> lithotypes, FluidProperties fluid,
                   HeatBoundaryData bc);
 
-    void set_flux_scheme(MultipointFluxScheme scheme) noexcept;
-    [[nodiscard]] Vector::Index size() const noexcept;
+    [[nodiscard]] Eigen::Index size() const noexcept { return std::ssize(grid_->cells); }
 
-    bool has_fixed_matrix_pattern() const noexcept override {
-        return scheme_ == MultipointFluxScheme::linear;
-    }
-
-    [[nodiscard]] const AssemblyTimings& property_timings() const noexcept {
-        return property_timings_;
-    }
-
-    void assemble_residual(const Vector& T, Vector& r) const override;
-    void assemble_matrix(const Vector& T, SparseMatrix& M) const;
+    void assemble_residual(const Eigen::VectorXd& T, Eigen::VectorXd& r) const override;
+    void assemble_matrix(const Eigen::VectorXd& T, Matrix& M) const override;
 
     // Assemble K + alpha*M at T and return the basal forcing -dR/dq.
-    [[nodiscard]] Vector assemble_ddm_matrix(const Vector& T, double alpha,
-                                             SparseMatrix& matrix) const;
-    [[nodiscard]] Eigen::MatrixXd assemble_ddm_step(const Vector& T, double dt,
+    [[nodiscard]] Eigen::VectorXd assemble_ddm_matrix(const Eigen::VectorXd& T, double alpha,
+                                                      CscMatrix& matrix) const;
+    [[nodiscard]] Eigen::MatrixXd assemble_ddm_step(const Eigen::VectorXd& T, double dt,
                                                     const Eigen::MatrixXd& previous,
-                                                    const Vector& dq_deta,
-                                                    SparseMatrix& matrix) const;
+                                                    const Eigen::VectorXd& dq_deta,
+                                                    CscMatrix& matrix) const;
 
-    void interpolate_horizontal_temperature(const Vector& T, const HeatBoundaryData& boundaries,
+    void interpolate_horizontal_temperature(const Eigen::VectorXd& T,
+                                            const HeatBoundaryData& boundaries,
                                             std::span<double> node_T) const;
 
-    [[nodiscard]] Eigen::MatrixXd horizontal_face_sensitivities(const Vector& T,
-                                                                const Eigen::MatrixXd& cell_S,
-                                                                const Vector& dq_deta) const;
+    [[nodiscard]] Eigen::MatrixXd
+    horizontal_face_sensitivities(const Eigen::VectorXd& T, const Eigen::MatrixXd& cell_S,
+                                  const Eigen::VectorXd& dq_deta) const;
 
-    void assemble_residual(double t, const Vector& T, const Vector& dT_dt,
-                           Vector& r) const override;
-    void assemble_matrix(NonlinearMethod method, double t, const Vector& T, const Vector& dT_dt,
-                         double alpha, SparseMatrix& M) const override;
+    void assemble_residual(const Eigen::VectorXd& T, const Eigen::VectorXd& dT_dt,
+                           Eigen::VectorXd& r) const override;
+    void assemble_matrix(const Eigen::VectorXd& T, double alpha, Matrix& M) const override;
 
 private:
-    void assemble_picard_matrix(const Vector& T, SparseMatrix& M) const override {
-        assemble_matrix(T, M);
-    }
-    void assemble_newton_matrix(const Vector& T, SparseMatrix& M) const override;
-
-    void update_coefficients(const Vector& T, double& property_s) const;
-    [[nodiscard]] double horizontal_transmissibility(const HorizontalFace& face) const;
-
-    void add_mpfa_residual(const Vector& T, Vector& r) const;
-    void add_nmpfa_residual(const Vector& T, Vector& r) const;
-    void add_mpfa_matrix() const;
-    void add_nmpfa_matrix(const Vector& T) const;
-    void add_surface_step_residual(const Vector& T, Vector& r) const;
-    void add_surface_step_matrix() const;
-    void add_horizontal_flux_residual(const Vector& T, Vector& r) const;
-    void add_horizontal_flux_matrix() const;
-    void add_boundary_residual(const Vector& T, Vector& r) const;
-    void add_boundary_matrix() const;
-    void add_source_residual(Vector& r) const;
-    void add_accumulation_residual(const Vector& dT_dt, Vector& r) const;
-    void add_accumulation_matrix(double alpha) const;
-    void assemble_matrix(const Vector& T, double alpha, SparseMatrix& M) const;
+    void update_coefficients(const Eigen::VectorXd& T) const;
+    void prepare_faces();
+    void add_accumulation_residual(const Eigen::VectorXd& dT_dt, Eigen::VectorXd& r) const;
+    template <class Sparse>
+    void assemble_sparse_matrix(const Eigen::VectorXd& T, double alpha, Sparse& M) const;
 
     const ColGrid* grid_ = nullptr;
     std::span<const double> phi_;
@@ -86,7 +59,11 @@ private:
     mutable std::vector<double> A_;
     mutable std::vector<double> rho_c_;
     HeatBoundaryData bc_;
-    MultipointFluxScheme scheme_ = MultipointFluxScheme::linear;
-    mutable std::vector<MatrixTriplet> triplets_;
-    mutable AssemblyTimings property_timings_;
+    mutable std::vector<ConductiveFace> interior_, surface_;
+    mutable std::vector<VerticalFactors> vertical_;
+    std::vector<double> areas_;
+    mutable Eigen::VectorXd cached_T_;
+    mutable bool coefficients_ready_ = false;
+    mutable Matrix pattern_;
+    mutable std::vector<CsrMatrix::StorageIndex> slots_;
 };

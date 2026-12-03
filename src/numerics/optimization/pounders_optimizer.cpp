@@ -47,8 +47,8 @@ void check_petsc(PetscErrorCode error, const char* message) {
     }
 }
 
-PetscInt to_petsc_size(Vector::Index size, const char* name) {
-    if (size <= 0 || size > static_cast<Vector::Index>(std::numeric_limits<PetscInt>::max())) {
+PetscInt to_petsc_size(Eigen::Index size, const char* name) {
+    if (size <= 0 || size > static_cast<Eigen::Index>(std::numeric_limits<PetscInt>::max())) {
         throw std::invalid_argument(std::string(name) + " must fit into PetscInt and be positive");
     }
     return static_cast<PetscInt>(size);
@@ -65,20 +65,20 @@ void ensure_petsc_is_active() {
     }
 }
 
-void copy_to_petsc(const Vector& source, Vec destination) {
+void copy_to_petsc(const Eigen::VectorXd& source, Vec destination) {
     PetscScalar* values = nullptr;
     check_petsc(VecGetArray(destination, &values), "Failed to access writable PETSc vector data");
-    for (Vector::Index index = 0; index < source.size(); ++index) {
+    for (Eigen::Index index = 0; index < source.size(); ++index) {
         values[index] = static_cast<PetscScalar>(source[index]);
     }
     check_petsc(VecRestoreArray(destination, &values), "Failed to restore PETSc vector data");
 }
 
-Vector copy_from_petsc(Vec source, Vector::Index size) {
+Eigen::VectorXd copy_from_petsc(Vec source, Eigen::Index size) {
     const PetscScalar* values = nullptr;
     check_petsc(VecGetArrayRead(source, &values), "Failed to access readable PETSc vector data");
-    Vector result(size);
-    for (Vector::Index index = 0; index < size; ++index) {
+    Eigen::VectorXd result(size);
+    for (Eigen::Index index = 0; index < size; ++index) {
         result[index] = static_cast<double>(PetscRealPart(values[index]));
     }
     check_petsc(VecRestoreArrayRead(source, &values), "Failed to restore PETSc vector data");
@@ -92,8 +92,8 @@ struct ResidualCallbackContext {
     int evaluations = 0;
     double residual_tolerance = 0.0;
     double objective = std::numeric_limits<double>::infinity();
-    Vector parameters{};
-    Vector residuals{};
+    Eigen::VectorXd parameters{};
+    Eigen::VectorXd residuals{};
     bool within_errors = false;
 };
 
@@ -104,29 +104,28 @@ PetscErrorCode evaluate_residual(Tao tao, Vec px, Vec pr, void* raw_context) {
     }
 
     try {
-        Vector x = copy_from_petsc(px, context->problem->lower_bounds.size());
-        x.native() = x.native()
-                         .cwiseMax(context->problem->lower_bounds.native())
-                         .cwiseMin(context->problem->upper_bounds.native());
+        Eigen::VectorXd x = copy_from_petsc(px, context->problem->lower_bounds.size());
+        x = x.cwiseMax(context->problem->lower_bounds).cwiseMin(context->problem->upper_bounds);
         auto [r, within_errors] = context->problem->evaluate(x, context->residual_tolerance);
         if (r.size() != context->problem->residual_count) {
             throw std::runtime_error("Residual function returned a vector with an invalid size");
         }
-        if (!r.all_finite()) {
+        if (!r.allFinite()) {
             throw std::runtime_error("Residual function returned non-finite values");
         }
         copy_to_petsc(r, pr);
         // TAO POUNDERS sums squared residuals, so scale its private copy to obtain half the sum.
         check_petsc(VecScale(pr, 1.0 / std::numbers::sqrt2), "Failed to scale POUNDERS residuals");
         ++context->evaluations;
+        const double objective = least_squares_objective(r);
+        const bool selected = (within_errors && !context->within_errors) ||
+                              (within_errors == context->within_errors && objective < context->objective);
         if (*context->observer) {
             PetscInt iteration = 0;
             check_petsc(TaoGetIterationNumber(tao, &iteration), "Failed to get POUNDERS iteration");
-            (*context->observer)(static_cast<int>(iteration), context->evaluations, x, r);
+            (*context->observer)(static_cast<int>(iteration), context->evaluations, x, r, selected);
         }
-        const double objective = least_squares_objective(r);
-        if ((within_errors && !context->within_errors) ||
-            (within_errors == context->within_errors && objective < context->objective)) {
+        if (selected) {
             context->parameters = std::move(x);
             context->residuals = std::move(r);
             context->objective = objective;
@@ -167,7 +166,7 @@ int to_int(PetscInt value, const char* name) {
 } // namespace
 
 LeastSquaresSolveResult PoundersOptimizer::solve(const BoundedLeastSquaresProblem& problem,
-                                                 const Vector& x0,
+                                                 const Eigen::VectorXd& x0,
                                                  const LeastSquaresSolveRequest& request,
                                                  const LeastSquaresObserver& observe) const {
     if (!problem.residual_function && !problem.objective)
@@ -191,12 +190,9 @@ LeastSquaresSolveResult PoundersOptimizer::solve(const BoundedLeastSquaresProble
                 "Failed to create sequential POUNDERS lower-bound vector");
     check_petsc(VecCreateSeq(PETSC_COMM_SELF, n, upper.out()),
                 "Failed to create sequential POUNDERS upper-bound vector");
-    PetscReal delta = 0.1;
-    check_petsc(PetscOptionsGetReal(nullptr, nullptr, "-tao_pounders_delta", &delta, nullptr),
-                "Failed to read POUNDERS initial step");
-    Vector initial = x0;
-    initial.native() =
-        initial.native().cwiseMin((problem.upper_bounds.native().array() - delta).matrix());
+    constexpr double delta = 0.1;
+    Eigen::VectorXd initial = x0;
+    initial = initial.cwiseMin((problem.upper_bounds.array() - delta).matrix());
     copy_to_petsc(initial, px.get());
     copy_to_petsc(problem.lower_bounds, lower.get());
     copy_to_petsc(problem.upper_bounds, upper.get());
@@ -219,7 +215,6 @@ LeastSquaresSolveResult PoundersOptimizer::solve(const BoundedLeastSquaresProble
                 "Failed to set POUNDERS iteration limit");
     check_petsc(TaoSetMaximumFunctionEvaluations(tao.get(), request.maxfev),
                 "Failed to set POUNDERS function evaluation limit");
-    check_petsc(TaoSetFromOptions(tao.get()), "Failed to apply PETSc TAO options");
     if (request.residual_tolerance > 0.0)
         check_petsc(TaoSetConvergenceTest(tao.get(), check_residual_tolerance, &context),
                     "Failed to set residual convergence test");

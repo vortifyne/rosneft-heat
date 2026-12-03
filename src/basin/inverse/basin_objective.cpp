@@ -28,13 +28,9 @@ double fraction(double value, double first, double second) {
     return first == second ? 0.0 : (value - first) / (second - first);
 }
 
-double residual_scale(const BasinObservation& point) {
-    return point.error; // The current least-squares weight is 1 / measurement error.
-}
-
 } // namespace
 
-BasinObjective::BasinObjective(BasinForwardSolver forward, BasinHeatObservationData observations)
+BasinObjective::BasinObjective(BasinForwardSolver forward, BasinObservationData observations)
     : forward_(std::move(forward)), observations_(std::move(observations)) {
     forward_.set_intermediate_snapshots(false);
     const auto& grid = forward_.final_grid();
@@ -127,11 +123,11 @@ BasinObjective::BasinObjective(BasinForwardSolver forward, BasinHeatObservationD
     }
 }
 
-const BasinHeatParameterSpace& BasinObjective::parameter_space() const noexcept {
+const BasinParameterSpace& BasinObjective::parameter_space() const noexcept {
     return forward_.parameter_space();
 }
 
-const BasinHeatObservationData& BasinObjective::observations() const noexcept {
+const BasinObservationData& BasinObjective::observations() const noexcept {
     return observations_;
 }
 
@@ -139,32 +135,16 @@ BasinForwardSolver& BasinObjective::forward_solver() noexcept {
     return forward_;
 }
 
-Vector BasinObjective::residuals_in_error_units(Vector weighted) const {
-    if (weighted.size() != observations_.size())
-        throw std::invalid_argument("Expected one residual per observation");
-    for (Vector::Index i = 0; i < weighted.size(); ++i) {
-        const auto& point = observations_.points()[static_cast<std::size_t>(i)];
-        weighted[i] *= residual_scale(point) / point.error;
-    }
-    return weighted;
-}
-
-LeastSquaresEvaluation BasinObjective::evaluate(const Vector& eta, double tolerance,
-                                                Eigen::MatrixXd* jacobian) {
-    forward_.set_parameters(parameter_space().to_physical(eta));
-    Vector residuals = forward_.solve_at_wells(interpolation_, jacobian, &eta);
-    if (residuals.size() != observations_.size() ||
-        (jacobian && (jacobian->rows() != residuals.size() || jacobian->cols() != eta.size())))
-        throw std::runtime_error("Unexpected basin observation or Jacobian dimensions");
-    bool within_errors = tolerance > 0.0;
-    for (Vector::Index i = 0; i < residuals.size(); ++i) {
-        const auto& point = observations_.points()[static_cast<std::size_t>(i)];
-        const double residual = residuals[i] - point.value;
-        within_errors = within_errors && std::abs(residual) <= tolerance * point.error;
-        const double scale = residual_scale(point);
-        residuals[i] = residual / scale;
-        if (jacobian)
-            jacobian->row(i) /= scale;
-    }
-    return {std::move(residuals), within_errors};
+LeastSquaresEvaluation BasinObjective::evaluate(const Eigen::VectorXd& p, double tolerance,
+                                                Eigen::MatrixXd* jacobian, double regularization,
+                                                const std::filesystem::path& output) {
+    const auto start = Clock::now();
+    auto& stats = evaluations_[jacobian != nullptr];
+    forward_.set_parameters(parameter_space().to_physical(p));
+    Eigen::VectorXd residuals = forward_.solve_at_wells(interpolation_, jacobian, &stats.forward, output);
+    auto evaluation = observations_.evaluate_predictions(std::move(residuals), tolerance, jacobian);
+    parameter_space().append_laplacian_penalty(regularization, p, evaluation.residuals, jacobian);
+    ++stats.count;
+    stats.total_s += elapsed_seconds(start);
+    return evaluation;
 }

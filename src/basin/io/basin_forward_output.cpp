@@ -92,6 +92,11 @@ void write_layer_fields(std::ostream& output, const BasinConfig& cfg,
 
 BasinForwardResult BasinForwardSolver::solve(const std::filesystem::path& output,
                                              const BasinObserver& observe) const {
+    return solve(output, observe, nullptr);
+}
+
+BasinForwardResult BasinForwardSolver::solve(const std::filesystem::path& output,
+                                             const BasinObserver& observe, DdmFields* ddm) const {
     const auto solve_start = Clock::now();
     auto output_start = solve_start;
     const auto snapshots = output / "snapshots";
@@ -122,7 +127,7 @@ BasinForwardResult BasinForwardSolver::solve(const std::filesystem::path& output
             if (observe)
                 observe(snapshot);
         },
-        true);
+        true, ddm);
     output_start = Clock::now();
     fields.close();
     if (!fields)

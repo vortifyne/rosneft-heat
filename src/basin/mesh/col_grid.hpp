@@ -71,7 +71,7 @@ struct ColGrid {
     [[nodiscard]] double area() const noexcept;
 };
 
-// Rebuild contacts after the depths of material cells change, keeping indices.
+// Rebuild contacts while keeping indices. Each column lists cells from top to bottom.
 void rebuild_col_faces(ColGrid& grid);
 
 // Each geological boundary is replaced in a column by its exact mean depth on
@@ -84,7 +84,6 @@ namespace basin_detail {
 
 // Shared cell construction for epoch grids and static geometry snapshots.
 void append_column_cells(ColGrid& grid, std::size_t column, std::span<const int> layer_ids,
-                         std::span<const double> boundaries, std::span<const std::size_t> rows,
-                         double dz_min);
+                         std::span<const double> faces, std::span<const std::size_t> rows);
 
 } // namespace basin_detail

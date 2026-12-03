@@ -12,18 +12,18 @@
 #include <iostream>
 #include <petscsys.h>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace {
 
 class PetscSession {
 public:
-    PetscSession(int& argc, char**& argv, double& seconds) : seconds_(seconds) {
+    explicit PetscSession(double& seconds) : seconds_(seconds) {
         const auto start = Clock::now();
         std::cout << "Initializing PETSc/MPI...\n" << std::flush;
-        if (PetscInitialize(&argc, &argv, nullptr, nullptr) != PETSC_SUCCESS) {
+        if (PetscInitializeNoArguments() != PETSC_SUCCESS) {
             throw std::runtime_error("Cannot initialize PETSc");
         }
         std::cout << "PETSc/MPI initialized\n" << std::flush;
@@ -57,19 +57,18 @@ int main(int argc, char* argv[]) {
     if (argc < 3) {
         std::cerr << "Usage: basin_forward_solver <input-dir> <output-dir> "
                      "[--dx m] [--dz m] [--dt-ma Ma] [--nonlinear-rtol tolerance] "
-                     "[--nonlinear-atol tolerance] [--nonlinear-maxiter n] [--min-height m] "
-                     "[--rdp-tol m] [--axis-rdp-tol m] "
-                     "[--scheme linear|nmpfa] "
-                     "[--linear-method lu|gmres|bicgstab|fgmres] "
-                     "[--pc none|ilu|ilu2|gamg|boomeramg] "
-                     "[--pc-reuse none|step|epoch] [--linear-rtol tolerance] [--linear-atol "
-                     "tolerance] [--linear-maxiter n] [--parameters csv] "
-                     "[--snapshots all|final] [PETSc -options ...]\n";
+                     "[--nonlinear-atol tolerance] [--nonlinear-maxiter n] [--min-cell-height m] "
+                     "[--rdp-tol m] [--fgmres-restart m] [--pc ilu|gamg] "
+                     "[--ilu-level k] [--pc-reuse none|step] "
+                     "[--linear-rtol tolerance] [--linear-atol "
+                     "tolerance] [--linear-maxiter n] [--flux-csv csv] "
+                     "[--snapshots all|final]\n";
         return EXIT_FAILURE;
     }
     try {
         double initialization_s = 0.0;
         double input_s = 0.0;
+        double setup_s = 0.0;
         BasinForwardResult result;
         const std::filesystem::path output_directory(argv[2]);
         {
@@ -79,24 +78,23 @@ int main(int argc, char* argv[]) {
             for (; index < argc && std::string_view(argv[index]).starts_with("--"); ++index) {
                 const std::string_view option = argv[index];
                 const std::string_view setting = value(argc, argv, index);
-                if (option == "--parameters")
+                if (option == "--flux-csv")
                     parameters_path = setting;
                 else
                     set_basin_forward_option(settings, option, setting);
             }
-            std::vector<char*> petsc_arguments{argv[0]};
-            petsc_arguments.insert(petsc_arguments.end(), argv + index, argv + argc);
-            int petsc_argc = static_cast<int>(petsc_arguments.size());
-            petsc_arguments.push_back(nullptr);
-            char** petsc_argv = petsc_arguments.data();
-            PetscSession petsc(petsc_argc, petsc_argv, initialization_s);
+            if (index < argc)
+                throw std::invalid_argument("Unknown option: " + std::string(argv[index]));
+            PetscSession petsc(initialization_s);
             const auto input_start = Clock::now();
             std::cout << "Reading prepared input data...\n" << std::flush;
             auto input = BasinInput::read(argv[1]);
             input_s = elapsed_seconds(input_start);
             const auto configs = input.configs();
             std::cout << "Prepared input read; building epoch grids...\n" << std::flush;
+            const auto setup_start = Clock::now();
             BasinForwardSolver solver(std::move(input), settings);
+            setup_s = elapsed_seconds(setup_start);
             std::cout << "Epoch grids ready; solving forward problem...\n" << std::flush;
             if (!parameters_path.empty())
                 solver.set_parameters(read_basin_parameters(parameters_path));
@@ -120,9 +118,9 @@ int main(int argc, char* argv[]) {
                       << " linear_iterations=" << result.linear_iterations << '\n';
         }
         const double program_s = elapsed_seconds(program_start);
-        write_basin_statistics(std::cout, result, program_s, initialization_s, input_s);
+        write_basin_statistics(std::cout, result, program_s, initialization_s, input_s, setup_s);
         std::ofstream statistics(output_directory / "timings.txt");
-        write_basin_statistics(statistics, result, program_s, initialization_s, input_s);
+        write_basin_statistics(statistics, result, program_s, initialization_s, input_s, setup_s);
         statistics.close();
         if (!statistics)
             throw std::runtime_error("Cannot write program timing report");

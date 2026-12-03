@@ -1,32 +1,32 @@
 #pragma once
 
-#include "numerics/algebra/vector.hpp"
-
+#include <Eigen/Core>
 #include <functional>
 
-using LeastSquaresResidualFunction = std::function<Vector(const Vector&)>;
+using LeastSquaresResidualFunction = std::function<Eigen::VectorXd(const Eigen::VectorXd&)>;
 
-[[nodiscard]] inline double least_squares_objective(const Vector& residuals) {
-    return 0.5 * residuals.squared_norm();
+[[nodiscard]] inline double least_squares_objective(const Eigen::VectorXd& residuals) {
+    return 0.5 * residuals.squaredNorm();
 }
 
 struct LeastSquaresEvaluation {
-    Vector residuals;
+    Eigen::VectorXd residuals;
     bool within_errors;
 };
 
 struct BoundedLeastSquaresProblem {
-    Vector lower_bounds;
-    Vector upper_bounds;
-    Vector::Index residual_count;
+    Eigen::VectorXd lower_bounds;
+    Eigen::VectorXd upper_bounds;
+    Eigen::Index residual_count;
     LeastSquaresResidualFunction residual_function{};
     // Joint evaluation with the measurement tolerance and an optional weighted Jacobian.
-    std::function<LeastSquaresEvaluation(const Vector&, double, Eigen::MatrixXd*)> objective{};
+    std::function<LeastSquaresEvaluation(const Eigen::VectorXd&, double, Eigen::MatrixXd*)>
+        objective{};
 
-    [[nodiscard]] LeastSquaresEvaluation evaluate(const Vector& x, double tolerance,
+    [[nodiscard]] LeastSquaresEvaluation evaluate(const Eigen::VectorXd& x, double tolerance,
                                                   Eigen::MatrixXd* jacobian = nullptr) const;
 
-    void validate(const Vector& initial) const;
+    void validate(const Eigen::VectorXd& initial) const;
 };
 
 struct LeastSquaresSolveRequest {
@@ -53,8 +53,8 @@ enum class LeastSquaresStatus {
 
 struct [[nodiscard]] LeastSquaresSolveResult {
     LeastSquaresStatus status;
-    Vector parameters;
-    Vector residuals;
+    Eigen::VectorXd parameters;
+    Eigen::VectorXd residuals;
     double objective; // Half the squared norm of the residual vector.
     int iterations;
     int function_evaluations;
@@ -64,5 +64,6 @@ struct [[nodiscard]] LeastSquaresSolveResult {
     }
 };
 
-// Optimizer iteration, residual evaluation, parameters, residuals.
-using LeastSquaresObserver = std::function<void(int, int, const Vector&, const Vector&)>;
+// Iteration, evaluation, parameters, residuals, and whether this becomes the result.
+using LeastSquaresObserver =
+    std::function<void(int, int, const Eigen::VectorXd&, const Eigen::VectorXd&, bool)>;
