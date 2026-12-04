@@ -51,8 +51,14 @@ local-bench:
 	cmake --build --preset bench --parallel $(JOBS) --target benchmarks
 	build/local/bench/benchmarks $(BENCH_ARGS)
 
-report:
+report-old:
 	latexmk -pdf -cd -outdir=../../build/report -interaction=nonstopmode -halt-on-error docs/report/report.tex
+
+report:
+	latexmk -pdf -cd -outdir=../../build/report_final -interaction=nonstopmode -halt-on-error docs/report_final/report.tex
+
+report-final:
+	make report
 
 clean:
 	rm -rf build/ compile_commands.json
