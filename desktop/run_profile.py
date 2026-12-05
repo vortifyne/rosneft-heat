@@ -36,11 +36,19 @@ class RunProfile:
                       total_s=end - self.boundaries[0][1], stages_s=stages,
                       solver_s={}, counts={})
         workbooks = list(directory.glob('*.xlsx'))
+        if inverse:
+            for folder in ('initial_solution', 'final_solution'):
+                workbooks.extend((directory / folder).glob('*.xlsx'))
         report['counts']['exported_workbooks'] = len(workbooks)
         report['counts']['exported_bytes'] = sum(path.stat().st_size for path in workbooks)
-        summary = directory / 'summary.txt'
-        if summary.is_file():
-            fields = dict(line.split('=', 1) for line in summary.read_text().splitlines() if '=' in line)
+        internal = directory / 'internal'
+        if not internal.is_dir():
+            internal = directory
+        summary = internal / 'summary.txt'
+        status = internal / 'status.json'
+        if summary.is_file() or status.is_file():
+            fields = (dict(line.split('=', 1) for line in summary.read_text().splitlines() if '=' in line)
+                      if summary.is_file() else json.loads(status.read_text()))
             for key in ('timesteps', 'linear_iterations', 'nonlinear_iterations', 'forward_evaluations',
                         'observations', 'parameters', 'iterations'):
                 value = fields.get(key, '')
@@ -48,7 +56,7 @@ class RunProfile:
                     report['counts'][key] = int(value)
             if inverse:
                 record_time(report, 'Input, inversion and parameter output', fields.get('elapsed_s'))
-        timing = directory / 'timings.txt'
+        timing = internal / 'timings.txt'
         if not inverse and timing.is_file():
             with timing.open() as stream:
                 for line in stream:

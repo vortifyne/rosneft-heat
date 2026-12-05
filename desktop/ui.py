@@ -17,8 +17,6 @@ from profile_view import ProfileButton
 BG = '#111111'
 pg.setConfigOptions(background=BG, foreground='#dddddd', useOpenGL=False)
 MODE_NAMES = {'forward': 'Forward solver', 'inverse': 'Inverse solver', 'viewer': 'Visualization'}
-FORWARD = pipeline.EDITABLE
-INVERSE = inverse_pipeline.INVERSE_PARAMETERS
 STYLE = '''
 QWidget#window { background: transparent; }
 QWidget { background: #111111; color: #dddddd; font-family: "DejaVu Sans"; font-size: 12px; }
@@ -62,17 +60,27 @@ class Signals(QtCore.QObject):
 class Task(QtCore.QRunnable):
     def __init__(self, function):
         super().__init__()
-        self.signals = Signals()
-        self.function = function
-        self.cancelled = threading.Event()
+        self._signals = Signals()
+        self._function = function
+        self._cancelled = threading.Event()
+
+    def start(self, result, error, log=None):
+        self._signals.result.connect(result)
+        self._signals.error.connect(error)
+        if log is not None:
+            self._signals.log.connect(log)
+        QtCore.QThreadPool.globalInstance().start(self)
+
+    def cancel(self):
+        self._cancelled.set()
 
     def run(self):
         try:
-            result = self.function(self.signals.log.emit, self.cancelled.is_set)
+            result = self._function(self._signals.log.emit, self._cancelled.is_set)
         except Exception as error:
-            self.signals.error.emit(error)
+            self._signals.error.emit(error)
         else:
-            self.signals.result.emit(result)
+            self._signals.result.emit(result)
 
 
 class FolderTree(QtWidgets.QTreeWidget):
@@ -141,7 +149,7 @@ class ViewerHost(QtWidgets.QWidget):
         if self.directory == signature and (self.viewer is not None or self.task is not None):
             return
         if self.task:
-            self.task.cancelled.set()
+            self.task.cancel()
         self.generation += 1
         generation = self.generation
         self.directory = signature
@@ -197,10 +205,7 @@ class ViewerHost(QtWidgets.QWidget):
                         if hasattr(value, 'nbytes'))
             return data, prepared, size
         self.task = Task(work)
-        self.task.signals.result.connect(finish)
-        self.task.signals.error.connect(failure)
-        self.task.signals.log.connect(self.log)
-        QtCore.QThreadPool.globalInstance().start(self.task)
+        self.task.start(finish, failure, self.log)
 
 
 class ModePage(QtWidgets.QWidget):
@@ -251,14 +256,32 @@ class ModePage(QtWidgets.QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.table.verticalHeader().setDefaultSectionSize(24 if inverse else 30)
         self.editors = {}
-        for row, key in enumerate(self.engine.EDITABLE):
+        parameters = self.engine.EDITABLE
+        if inverse:
+            parameters = ('flux-start', *inverse_pipeline.INVERSE_PARAMETERS, *pipeline.COMMON_PARAMETERS)
+            self.table.setRowCount(len(parameters))
+        self.parameter_rows = {key: row for row, key in enumerate(parameters)}
+        for key, row in self.parameter_rows.items():
             label = QtWidgets.QTableWidgetItem(key)
             label.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
             self.table.setItem(row, 0, label)
-            if key in self.engine.CHOICES:
-                editor = QtWidgets.QComboBox(); editor.addItems(self.engine.CHOICES[key]); editor.setCurrentText(self.defaults[key])
+            if key == 'flux-start':
+                editor = QtWidgets.QComboBox()
+                editor.addItems(('Linear', 'CSV file', 'Manual nodes'))
+            elif key in self.engine.CHOICES:
+                editor = QtWidgets.QComboBox()
+                editor.addItems(self.engine.CHOICES[key])
+                default = 'final' if inverse and key == 'snapshots' else self.defaults.get(key, 'off')
+                editor.setCurrentText(default)
             else:
-                editor = QtWidgets.QLineEdit(self.format_value(self.defaults[key]))
+                default = self.defaults.get(key, '')
+                if key in ('flux-init-aver', 'flux-init-diff'):
+                    default = ''
+                editor = QtWidgets.QLineEdit(self.format_value(default))
+                if key in ('flux-csv', 'flux-init-csv'):
+                    editor.setPlaceholderText('Path to flux CSV')
+                elif key == 'guess1d-well':
+                    editor.setPlaceholderText('Well names, separated by commas')
             self.table.setCellWidget(row, 1, editor)
             self.editors[key] = editor
         main_layout.addWidget(self.table, 1)
@@ -266,6 +289,17 @@ class ModePage(QtWidgets.QWidget):
         self.source_choice = FolderChoice('Load a data folder first')
         self.source_choice.currentIndexChanged.connect(self.source_changed)
         fields.addRow('Input data', self.source_choice)
+        if inverse:
+            self._manual_nodes = {}
+            self._ages = {}
+            self._age_task = None
+            self._edit_nodes_button = QtWidgets.QPushButton('Edit flux nodes…')
+            self._edit_nodes_button.clicked.connect(self._edit_nodes)
+            fields.addRow(self._edit_nodes_button)
+            for key in ('flux-start', 'flux-init-guess1d'):
+                self.editors[key].currentIndexChanged.connect(self._update_inverse_fields)
+            for key in ('flux-min', 'flux-max'):
+                self.editors[key].textChanged.connect(self._update_inverse_fields)
         self.run_name = QtWidgets.QLineEdit()
         self.run_name.setPlaceholderText('Automatic name')
         fields.addRow('Result name suffix', self.run_name)
@@ -282,6 +316,8 @@ class ModePage(QtWidgets.QWidget):
         self.pick_button.clicked.connect(self.pick_folder)
         self.start_button.clicked.connect(self.start)
         self.stop_button.clicked.connect(self.stop)
+        if inverse:
+            self._update_inverse_fields()
         visual_layout = QtWidgets.QVBoxLayout(self.visual)
         visual_layout.setContentsMargins(18, 4, 18, 14)
         self.result_choice = FolderChoice('Load input data or complete a calculation')
@@ -299,27 +335,23 @@ class ModePage(QtWidgets.QWidget):
         visual_layout.addWidget(visual_frame)
         visual_inner = QtWidgets.QVBoxLayout(visual_frame); visual_inner.setContentsMargins(12, 12, 12, 12)
         self.viewer = ViewerHost(self.append_log)
-        self.advanced = None
         if inverse:
-            options = QtWidgets.QHBoxLayout(); options.setContentsMargins(0, 0, 0, 0)
-            buttons = QtWidgets.QVBoxLayout(); buttons.setSpacing(5)
-            self.simple_button = QtWidgets.QPushButton('Simple'); self.simple_button.setCheckable(True)
-            self.advanced_button = QtWidgets.QPushButton('Advanced'); self.advanced_button.setCheckable(True)
-            group = QtWidgets.QButtonGroup(self); group.setExclusive(True)
-            for button in (self.simple_button, self.advanced_button):
-                button.setFixedSize(95, 32); group.addButton(button); buttons.addWidget(button)
-            options.addLayout(buttons); options.addStretch()
-            visual_inner.addLayout(options)
-            self.views = QtWidgets.QStackedWidget(); self.views.addWidget(self.viewer)
-            self.advanced = pg.PlotWidget(background=BG); self.advanced.setLabel('left', 'q'); self.advanced.setLabel('bottom', 't, ма')
-            self.advanced.setMouseEnabled(x=False, y=False); self.advanced.setMenuEnabled(False)
-            self.advanced.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, True)
-            self.advanced.getPlotItem().hideButtons(); self.advanced.setFocusPolicy(QtCore.Qt.NoFocus)
-            self.advanced.setRange(xRange=(0, 200), yRange=(0, 1), padding=0)
-            self.views.addWidget(self.advanced); visual_inner.addWidget(self.views, 1)
-            self.simple_button.setChecked(True)
-            self.simple_button.clicked.connect(lambda: self.views.setCurrentIndex(0))
-            self.advanced_button.clicked.connect(lambda: self.views.setCurrentIndex(1))
+            self.views = QtWidgets.QTabWidget()
+            organizer = QtWidgets.QWidget()
+            organizer_layout = QtWidgets.QVBoxLayout(organizer)
+            organizer_layout.setContentsMargins(0, 0, 0, 0)
+            self.solution_choice = QtWidgets.QComboBox()
+            self.solution_choice.addItems(('Final solution', 'Initial solution'))
+            self.solution_choice.currentIndexChanged.connect(self.tab_changed)
+            organizer_layout.addWidget(self.solution_choice, alignment=QtCore.Qt.AlignLeft)
+            organizer_layout.addWidget(self.viewer, 1)
+            self.views.addTab(organizer, 'Organizers’ visualizer')
+            self.plots = None
+            self._history_directory = None
+            self._history_task = None
+            self.views.addTab(QtWidgets.QWidget(), 'Additional graphs')
+            self.views.currentChanged.connect(self.tab_changed)
+            visual_inner.addWidget(self.views, 1)
         else:
             visual_inner.addWidget(self.viewer, 1)
         log_frame = QtWidgets.QFrame(); log_frame.setObjectName('logPanel')
@@ -358,7 +390,78 @@ class ModePage(QtWidgets.QWidget):
 
     def values(self):
         return {key:editor.currentText() if isinstance(editor, QtWidgets.QComboBox) else editor.text()
-                for key,editor in self.editors.items()}
+                for key,editor in self.editors.items() if key != 'flux-start'
+                and not self.table.isRowHidden(self.parameter_rows[key])}
+
+    def _update_inverse_fields(self):
+        mode = self.editors['flux-start'].currentIndex()
+        guess1d = self.editors['flux-init-guess1d'].currentText() == 'on'
+        for key, shown in (('flux-init-aver', mode == 0), ('flux-init-diff', mode == 0),
+                           ('flux-init-csv', mode == 1), ('guess1d-x-coord', guess1d),
+                           ('guess1d-well', guess1d)):
+            self.table.setRowHidden(self.parameter_rows[key], not shown)
+        self._edit_nodes_button.setVisible(mode == 2)
+        self._edit_nodes_button.setEnabled(self.active is not None and not self.running and self._age_task is None)
+        count = len(self._manual_nodes.get(self.active, ()))
+        self._edit_nodes_button.setText(f'Edit flux nodes… ({count})' if count else 'Edit flux nodes…')
+        try:
+            bounds = inverse_pipeline.flux_bounds(self.values())
+        except ValueError:
+            placeholders = ('Midpoint of bounds', '40% of range')
+        else:
+            placeholders = tuple(f'{value:.12g}' for value in inverse_pipeline.linear_defaults(*bounds))
+        for key, placeholder in zip(('flux-init-aver', 'flux-init-diff'), placeholders):
+            self.editors[key].setPlaceholderText(placeholder)
+
+    def _edit_nodes(self):
+        from flux_editor import FluxEditor
+        from viewer_data import read_layers
+
+        source = self.active
+        try:
+            inverse_pipeline.flux_bounds(self.values())
+            path = source / 'Depth.xlsx'
+            stat = path.stat()
+            signature = (path, stat.st_mtime_ns, stat.st_size)
+        except (OSError, ValueError) as error:
+            self.append_log(str(error))
+            return
+
+        def loaded(ages):
+            self._age_task = None
+            if self.active == source and not self.running and self.editors['flux-start'].currentIndex() == 2:
+                self._ages[source] = (signature, ages)
+                try:
+                    bounds_now = inverse_pipeline.flux_bounds(self.values())
+                except ValueError as error:
+                    self.append_log(str(error))
+                else:
+                    editor = FluxEditor(ages, bounds_now, inverse_pipeline.linear_defaults(*bounds_now),
+                                        self._manual_nodes.get(source, ()), self)
+                    if editor.exec_() == QtWidgets.QDialog.Accepted:
+                        self._manual_nodes[source] = editor.nodes()
+            self._update_inverse_fields()
+
+        cached = self._ages.get(source)
+        if cached and cached[0] == signature:
+            loaded(cached[1])
+            return
+
+        def work(_emit, cancelled):
+            layers = read_layers(path, cancelled=cancelled)
+            ages = {float(f'{age:.15g}') for layer in layers.values() for age in layer.iloc[:, 1].unique()}
+            if len(ages) < 2:
+                raise ValueError('At least two configuration ages are required.')
+            return tuple(sorted(ages, reverse=True))
+
+        def failed(error):
+            self._age_task = None
+            self._update_inverse_fields()
+            self.append_log(str(error))
+
+        self._age_task = Task(work)
+        self._update_inverse_fields()
+        self._age_task.start(loaded, failed)
 
     def add_directory(self, directory):
         directory = Path(directory).resolve()
@@ -399,6 +502,8 @@ class ModePage(QtWidgets.QWidget):
         self.performance.select(self.latest_results.get(self.active))
         self.tree.setCurrentItem(self.sources.get(self.active))
         self.start_button.setEnabled(self.active is not None and not self.running)
+        if self.inverse:
+            self._update_inverse_fields()
 
     def select_item(self, item, _previous):
         if item is not None and not self.running:
@@ -425,14 +530,57 @@ class ModePage(QtWidgets.QWidget):
                 self.add_directory(path)
         def failed(error):
             done(None); self.append_log(str(error))
-        self.picker_task.signals.result.connect(done); self.picker_task.signals.error.connect(failed)
-        QtCore.QThreadPool.globalInstance().start(self.picker_task)
+        self.picker_task.start(done, failed)
 
     def tab_changed(self, *_):
-        directory = self.result_choice.currentData()
-        if self.tabs.currentWidget() is self.visual and directory:
-            preferred = None if Path(directory) in self.sources else 'Temperature'
-            self.viewer.load(directory, preferred=preferred)
+        selection = self.result_choice.currentData()
+        if self.tabs.currentWidget() is not self.visual or not selection:
+            return
+        directory = Path(selection)
+        result = directory not in self.sources
+        if self.inverse:
+            organized = result and (directory / 'final_solution').is_dir()
+            self.solution_choice.setVisible(organized)
+            if self.views.currentIndex() == 1:
+                self._load_history(directory if result else None)
+                return
+            if organized:
+                directory /= 'initial_solution' if self.solution_choice.currentIndex() == 1 else 'final_solution'
+        self.viewer.load(directory, preferred='Temperature' if result else None)
+
+    def _load_history(self, directory):
+        if self.plots is None:
+            from inverse_plots import InversePlots
+            self.plots = InversePlots()
+            self.views.widget(1).setLayout(QtWidgets.QVBoxLayout())
+            self.views.widget(1).layout().addWidget(self.plots)
+        if directory == self._history_directory:
+            return
+        self._history_directory = directory
+        if directory is None:
+            self.plots.reset('Complete an inverse calculation to see its graphs.')
+            return
+        from inverse_results import InverseHistory
+        self.plots.reset('Loading inverse history…')
+
+        def complete(result):
+            if self._history_task is not task:
+                return
+            self._history_task = None
+            if directory == self._history_directory:
+                self.plots.set_history(result)
+
+        def failed(error):
+            if self._history_task is not task:
+                return
+            self._history_task = None
+            if directory == self._history_directory:
+                self.plots.reset(str(error))
+                self.append_log(str(error))
+
+        task = Task(lambda _emit, _cancelled: InverseHistory(directory))
+        self._history_task = task
+        task.start(complete, failed)
 
     def set_running(self, running):
         self.running = running
@@ -441,6 +589,8 @@ class ModePage(QtWidgets.QWidget):
         self.source_choice.setEnabled(not running and self.source_choice.count() > 0)
         self.run_name.setEnabled(not running)
         self.stop_button.setEnabled(running)
+        if self.inverse:
+            self._update_inverse_fields()
 
     def start(self):
         if self.running:
@@ -448,7 +598,25 @@ class ModePage(QtWidgets.QWidget):
         try:
             if self.active is None:
                 raise ValueError('Pick a folder with data first.')
+            mode = self.editors['flux-start'].currentIndex() if self.inverse else None
             options = self.engine.validate_options(self.values())
+            nodes = ()
+            if self.inverse:
+                bounds = inverse_pipeline.flux_bounds(options)
+                if mode == 2:
+                    nodes = self._manual_nodes.get(self.active, ())
+                    if not nodes:
+                        raise ValueError('Edit and confirm the manual flux nodes before starting.')
+                    signature, ages = self._ages[self.active]
+                    path, mtime, size = signature
+                    stat = path.stat()
+                    if (mtime, size) != (stat.st_mtime_ns, stat.st_size):
+                        raise ValueError('Depth.xlsx changed. Open the flux node editor again.')
+                    inverse_pipeline.check_nodes(ages, nodes, *bounds)
+                elif mode == 1 and 'flux-init-csv' not in options:
+                    raise ValueError('Enter the path to the initial flux CSV.')
+                elif mode == 0:
+                    inverse_pipeline.check_linear_start(options, *bounds)
         except Exception as error:
             self.append_log(str(error)); return
         source = self.active
@@ -459,21 +627,23 @@ class ModePage(QtWidgets.QWidget):
         self.runner = self.engine.Pipeline(self.append_log)
         self.set_running(True)
         self.append_log(f'Starting {source.name}')
-        self.task = Task(lambda emit, _: self._run(source, output, options, run_name, emit))
+        self.task = Task(lambda emit, _: self._run(source, output, options, run_name, emit, nodes))
         def complete(result):
             self.set_running(False); self.task = None
             self.add_result(result)
+            if self.inverse:
+                self.solution_choice.setCurrentIndex(0)
+                self.views.setCurrentIndex(0)
+                self.tabs.setCurrentWidget(self.visual)
             self.append_log(f'Result: {result}')
         def failed(error):
             self.set_running(False); self.task = None
             self.append_log('Stopped' if isinstance(error, pipeline.Cancelled) else f'ERROR: {error}')
-        self.task.signals.result.connect(complete); self.task.signals.error.connect(failed)
-        self.task.signals.log.connect(self.append_log)
-        QtCore.QThreadPool.globalInstance().start(self.task)
+        self.task.start(complete, failed, self.append_log)
 
-    def _run(self, source, output, options, run_name, emit):
+    def _run(self, source, output, options, run_name, emit, nodes):
         self.runner.emit = emit
-        return self.runner.run(source, output, options, run_name)
+        return self.runner.run(source, output, options, run_name, nodes=nodes)
 
     def stop(self):
         if self.running and self.stop_button.isEnabled():
@@ -504,7 +674,9 @@ class StandalonePage(QtWidgets.QWidget):
 
     def load_selected(self):
         if self.isVisible() and self.choice.currentData():
-            self.viewer.load(self.choice.currentData())
+            directory = Path(self.choice.currentData())
+            final = directory / 'final_solution'
+            self.viewer.load(final if final.is_dir() else directory)
 
     def pick_folder(self):
         if self.task:
@@ -519,8 +691,7 @@ class StandalonePage(QtWidgets.QWidget):
                 self.load_selected()
         def failed(error):
             done(None); self.viewer.clear(); self.viewer.layout.addWidget(QtWidgets.QLabel(str(error)))
-        self.task.signals.result.connect(done); self.task.signals.error.connect(failed)
-        QtCore.QThreadPool.globalInstance().start(self.task)
+        self.task.start(done, failed)
 
 
 class TitleBar(QtWidgets.QFrame):
@@ -718,10 +889,12 @@ class Window(QtWidgets.QWidget):
         for page in self.pages.values():
             picker = page.picker_task if isinstance(page, ModePage) else page.task
             if picker:
-                picker.cancelled.set()
+                picker.cancel()
+            if isinstance(page, ModePage) and page.inverse and page._age_task:
+                page._age_task.cancel()
             viewer = page.viewer
             if viewer.task:
-                viewer.task.cancelled.set()
+                viewer.task.cancel()
         event.accept()
 
 

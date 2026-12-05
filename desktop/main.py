@@ -28,7 +28,11 @@ def dispatch():
         engine = pipeline
     action, *args = arguments
     if action == '--validate':
-        engine.validate_input(Path(args[0])); print('Input workbooks validated', flush=True)
+        if inverse:
+            engine.validate_input(Path(args[0]))
+        else:
+            engine.validate_input(Path(args[0]), flux_csv='--flux-csv' in args[1:])
+        print('Input workbooks validated', flush=True)
     elif action == '--prepare':
         import prepare_basin_input
         sys.argv = ['prepare_basin_input', *args]
@@ -41,7 +45,9 @@ def dispatch():
         prepare_basin_input.main(load_property)
     elif action == '--export':
         from export_basin_results import export_results
-        export_results(Path(args[0]), Path(args[1]), inverse=inverse)
+        from viewer_data import read_layers
+        export_results(Path(args[0]), Path(args[1]), inverse=inverse,
+                       organized='--organized' in args[2:], read_layers=read_layers)
     elif action == '--check-results':
         engine.check_results(Path(args[0]), Path(args[1]))
     elif action == '--defaults':
@@ -52,10 +58,17 @@ def dispatch():
         parser = argparse.ArgumentParser()
         parser.add_argument('input', type=Path); parser.add_argument('output', type=Path)
         for key in engine.EDITABLE:
-            parser.add_argument('--' + key)
+            settings = {}
+            if key == 'flux-init-guess1d':
+                settings = {'action': 'store_const', 'const': 'on'}
+            elif key == 'guess1d-well':
+                settings = {'action': 'append'}
+            parser.add_argument('--' + key, **settings)
         options = parser.parse_args(args)
         values = {key:getattr(options,key.replace('-','_')) for key in engine.EDITABLE
                   if getattr(options,key.replace('-','_')) is not None}
+        if 'guess1d-well' in values:
+            values['guess1d-well'] = ','.join(values['guess1d-well'])
         runner = engine.Pipeline(lambda line: print(line, flush=True))
         signal.signal(signal.SIGTERM, lambda *_: runner.cancel())
         signal.signal(signal.SIGINT, lambda *_: runner.cancel())
