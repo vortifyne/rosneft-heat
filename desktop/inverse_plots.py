@@ -21,6 +21,7 @@ class InversePlots(QtWidgets.QWidget):
         self._history = None
         self._slide = 0
         self._rendered = {}
+        self._set_initial_residuals = None
         layout = QtWidgets.QVBoxLayout(self)
         header = QtWidgets.QHBoxLayout()
         self.title = QtWidgets.QLabel()
@@ -34,6 +35,10 @@ class InversePlots(QtWidgets.QWidget):
         self.metrics = QtWidgets.QLabel()
         self.metrics.setWordWrap(True)
         layout.addWidget(self.metrics)
+        self.show_initial = QtWidgets.QCheckBox('Show initial residual')
+        self.show_initial.setStyleSheet('QCheckBox::indicator:unchecked { border: 1px solid #a0a0a0; border-radius: 2px; }')
+        self.show_initial.toggled.connect(self._toggle_initial_residuals)
+        layout.addWidget(self.show_initial)
 
         self.stack = QtWidgets.QStackedWidget()
         self.message = QtWidgets.QLabel()
@@ -63,6 +68,9 @@ class InversePlots(QtWidgets.QWidget):
         self._history = None
         self._slide = 0
         self._rendered.clear()
+        self._set_initial_residuals = None
+        self.show_initial.setChecked(True)
+        self.show_initial.hide()
         for index in range(1, self.stack.count()):
             self.stack.widget(index).figure.clear()
         self.profile.clear()
@@ -107,6 +115,10 @@ class InversePlots(QtWidgets.QWidget):
         self.next.setEnabled(index < len(SLIDES) - 1)
         canvas = self.stack.widget(index + 1)
         self.stack.setCurrentWidget(canvas)
+        if index != 2:
+            self.show_initial.hide()
+        elif self._rendered.get(index) == profile:
+            self.show_initial.setVisible(self._set_initial_residuals is not None)
         if self._rendered.get(index) == profile:
             return
         figure = canvas.figure
@@ -115,9 +127,19 @@ class InversePlots(QtWidgets.QWidget):
             plot_flux(figure, self._history.flux, profile)
         else:
             initial = self._history.wells('initial') if 'initial' in self._history.profiles else None
-            plot_temperature(figure, self._history.wells(profile), initial, profile, residual=index == 2)
+            toggle = plot_temperature(figure, self._history.wells(profile), initial, profile, residual=index == 2)
+            if index == 2:
+                self._set_initial_residuals = toggle
+                self.show_initial.setVisible(toggle is not None)
+                if toggle is not None and self.show_initial.isChecked():
+                    toggle(True)
         self._rendered[index] = profile
         canvas.draw_idle()
+
+    def _toggle_initial_residuals(self, visible):
+        if self._slide == 2 and self._set_initial_residuals is not None:
+            self._set_initial_residuals(visible)
+            self.stack.currentWidget().draw_idle()
 
 
 def plot_flux(figure, flux, profile):
@@ -153,16 +175,24 @@ def plot_temperature(figure, selected, initial, profile, *, residual=False):
     if not residual:
         legend.append(Line2D([], [], color='black', marker='.', linestyle='none', label='Observed'))
 
+    initial_residuals = []
     for index, (axis, (well, points)) in enumerate(zip(axes, wells)):
+        start = initial_by_well.get(well)
         if residual:
             axis.fill_betweenx(points.z, -points.error, points.error, color=ERROR_COLOR)
             axis.axvline(0, color='black', linewidth=0.7)
             axis.plot(points.observed - points.calculated, points.z, '.-', color=color, markersize=3)
+            if start is not None:
+                final_limits = axis.get_xlim()
+                line, = axis.plot(start.observed - start.calculated, start.z, '--', color=INITIAL_COLOR,
+                                  label='Initial q(t)')
+                initial_residuals.append((line, final_limits, axis.get_xlim()))
+                line.set_visible(False)
+                axis.set_xlim(final_limits)
         else:
             axis.fill_betweenx(points.z, points.observed - points.error, points.observed + points.error,
                                color=ERROR_COLOR)
-            if well in initial_by_well:
-                start = initial_by_well[well]
+            if start is not None:
                 axis.plot(start.calculated, start.z, color=INITIAL_COLOR)
             axis.plot(points.calculated, points.z, color=color)
             axis.plot(points.observed, points.z, 'k.', markersize=3)
@@ -175,4 +205,18 @@ def plot_temperature(figure, selected, initial, profile, *, residual=False):
     for axis in axes[wells.ngroups:]:
         axis.set_visible(False)
     axes[0].invert_yaxis()
-    figure.legend(handles=legend, loc='outside lower center', ncol=len(legend), fontsize='small')
+    current_legend = figure.legend(handles=legend, loc='outside lower center', ncol=len(legend), fontsize='small')
+    if not initial_residuals:
+        return None
+
+    def toggle_initial(visible):
+        nonlocal current_legend
+        for line, final_limits, combined_limits in initial_residuals:
+            line.set_visible(visible)
+            line.axes.set_xlim(combined_limits if visible else final_limits)
+        handles = [initial_residuals[0][0], *legend] if visible else legend
+        current_legend.remove()
+        current_legend = figure.legend(handles=handles, loc='outside lower center',
+                                       ncol=len(handles), fontsize='small')
+
+    return toggle_initial

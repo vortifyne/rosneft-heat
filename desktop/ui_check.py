@@ -158,11 +158,32 @@ def attach(window, arguments):
                     first=final[final.kind=='temperature'].sort_values(['well', 'z'])
                     well=first.iloc[0].well
                     points=first[first.well==well]
-                    plotted=plots.stack.currentWidget().figure.axes[0].lines[-1].get_xdata()
-                    np.testing.assert_allclose(plotted, points.observed-points.calculated)
+                    axis=plots.stack.currentWidget().figure.axes[0]
+                    initial_line=next(line for line in axis.lines if line.get_label()=='Initial q(t)')
+                    final_line=axis.lines[-2]
+                    np.testing.assert_allclose(final_line.get_xdata(), points.observed-points.calculated)
+                    assert plots.show_initial.text()=='Show initial residual'
+                    assert plots.show_initial.isVisible() and plots.show_initial.isChecked()
+                    initial=history.wells('initial')
+                    points=initial[(initial.kind=='temperature') & (initial.well==well)].sort_values('z')
+                    np.testing.assert_allclose(initial_line.get_xdata(), points.observed-points.calculated)
+                    assert initial_line.get_visible() and final_line.get_visible()
+                    assert axis.get_xlim()[0] <= min(initial_line.get_xdata())
+                    assert axis.get_xlim()[1] >= max(initial_line.get_xdata())
+                    comparison_limits=axis.get_xlim()
+                    save('inverse-residuals-comparison.png')
+                    plots.show_initial.click()
+                    assert not initial_line.get_visible() and final_line.get_visible()
+                    final_limits=axis.get_xlim()
+                    plots.show_initial.click()
+                    assert initial_line.get_visible() and axis.get_xlim()==comparison_limits
+                    plots.show_initial.click()
+                    assert not initial_line.get_visible() and axis.get_xlim()==final_limits
+                    assert plots.stack.currentWidget().figure.axes[0] is axis
+                    report['initial_residuals_toggle_checked']=True
                 save('inverse-residuals.png')
                 plots.previous.click()
-                assert plots.stack.currentIndex()==2
+                assert plots.stack.currentIndex()==2 and plots.show_initial.isHidden()
                 report['inverse_graphs_checked']=True
                 page[0].views.setCurrentIndex(0)
                 window.title_bar.back.click();window.open_page('viewer');page[0]=window.pages['viewer']
