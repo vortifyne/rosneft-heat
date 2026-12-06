@@ -861,7 +861,7 @@ class Window(QtWidgets.QWidget):
         qt = QtCore.Qt
         self.mask_timer = QtCore.QTimer(self)
         self.mask_timer.setSingleShot(True)
-        self.mask_timer.timeout.connect(self.apply_masks)
+        self.mask_timer.timeout.connect(self.apply_stack_mask)
         self.handles = []
         for edges, cursor in (
                 (qt.LeftEdge, qt.SizeHorCursor), (qt.RightEdge, qt.SizeHorCursor),
@@ -903,17 +903,16 @@ class Window(QtWidgets.QWidget):
             y = self.height() - height if edges & qt.BottomEdge else 0
             handle.setGeometry(x, y, width, height)
             handle.raise_()
-        self.mask_timer.start(0)
-
-    def apply_masks(self):
-        if self.isMaximized() or self.isFullScreen():
-            self.clearMask()
+        if expanded:
+            self.mask_timer.stop()
             self.stack.clearMask()
+        else:
+            self.mask_timer.start(0)
+
+    def apply_stack_mask(self):
+        if self.isMaximized() or self.isFullScreen():
             return
         radius = 20
-        outer = QtGui.QPainterPath()
-        outer.addRoundedRect(QtCore.QRectF(self.rect()), radius, radius)
-        self.setMask(QtGui.QRegion(outer.toFillPolygon().toPolygon()))
         inner = QtGui.QPainterPath()
         inner.addRoundedRect(QtCore.QRectF(self.rect()).adjusted(2,2,-2,-2), max(0,radius-2), max(0,radius-2))
         origin = self.stack.mapTo(self, QtCore.QPoint(0,0))

@@ -152,7 +152,7 @@ def attach(window, arguments):
                 assert plots.stack.currentIndex()==2
                 save('inverse-wells.png')
                 plots.next.click()
-                assert plots.stack.currentIndex()==3 and not plots.next.isEnabled()
+                assert plots.stack.currentIndex()==3
                 if plots.profile.count() > 1:
                     final=history.wells('final')
                     first=final[final.kind=='temperature'].sort_values(['well', 'z'])
@@ -182,8 +182,51 @@ def attach(window, arguments):
                     assert plots.stack.currentWidget().figure.axes[0] is axis
                     report['initial_residuals_toggle_checked']=True
                 save('inverse-residuals.png')
+                plots.next.click()
+                assert plots.stack.currentIndex()==4 and plots.show_initial.isHidden()
+                save('inverse-wells-ro.png')
+                if plots.profile.count() > 1:
+                    reflectance=history.wells('final')
+                    reflectance=reflectance[reflectance.kind=='reflectance'].sort_values(['well', 'z'])
+                    points=reflectance[reflectance.well==reflectance.iloc[0].well]
+                    axis=plots.stack.currentWidget().figure.axes[0]
+                    np.testing.assert_allclose(axis.lines[-2].get_xdata(), points.calculated)
+                plots.next.click()
+                assert plots.stack.currentIndex()==5 and not plots.next.isEnabled()
+                if plots.profile.count() > 1:
+                    axis=plots.stack.currentWidget().figure.axes[0]
+                    np.testing.assert_allclose(axis.lines[-2].get_xdata(), points.observed-points.calculated)
+                    assert plots.show_initial.isVisible() and not plots.show_initial.isChecked()
+                    plots.show_initial.click()
+                    initial=history.wells('initial')
+                    start=initial[(initial.kind=='reflectance') & (initial.well==points.iloc[0].well)].sort_values('z')
+                    np.testing.assert_allclose(axis.lines[-1].get_xdata(), start.observed-start.calculated)
+                    assert axis.lines[-1].get_visible()
+                    canvas=plots.stack.currentWidget()
+                    QtWidgets.QApplication.processEvents()
+                    geometry=canvas.geometry()
+                    position=axis.get_position().bounds
+                    ticks=axis.get_xticks()
+                    limits=axis.get_xlim()
+                    plots.profile.setCurrentIndex(1)
+                    QtWidgets.QApplication.processEvents()
+                    axis=canvas.figure.axes[0]
+                    assert canvas.geometry()==geometry and axis.get_position().bounds==position
+                    assert axis.get_xlim()==limits
+                    np.testing.assert_array_equal(axis.get_xticks(), ticks)
+                    plots.profile.setCurrentIndex(0)
+                    report['stable_plot_geometry_checked']=True
+                save('inverse-residuals-ro.png')
                 plots.previous.click()
-                assert plots.stack.currentIndex()==2 and plots.show_initial.isHidden()
+                assert plots.stack.currentIndex()==4 and plots.show_initial.isHidden()
+                window.showFullScreen()
+                QtWidgets.QApplication.processEvents()
+                assert window.isFullScreen() and window.mask().isEmpty() and window.stack.mask().isEmpty()
+                assert window.stack.currentWidget() is page[0] and plots.stack.currentIndex()==4
+                window.showNormal()
+                QtWidgets.QApplication.processEvents()
+                assert not window.isFullScreen() and window.stack.currentWidget() is page[0]
+                report['fullscreen_transition_checked']=True
                 report['inverse_graphs_checked']=True
                 page[0].views.setCurrentIndex(0)
                 window.title_bar.back.click();window.open_page('viewer');page[0]=window.pages['viewer']

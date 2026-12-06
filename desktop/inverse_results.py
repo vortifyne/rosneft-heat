@@ -33,5 +33,28 @@ class InverseHistory:
                 or not np.isfinite(self._wells[columns].to_numpy()).all()):
             raise ValueError('Inverse history contains non-finite results.')
 
+        wells = self._wells
+        residual = wells.observed - wells.calculated
+        ranges = pd.DataFrame({
+            'kind': wells.kind, 'well': wells.well,
+            'profile_min': np.minimum(wells.observed - wells.error, wells.calculated),
+            'profile_max': np.maximum(wells.observed + wells.error, wells.calculated),
+            'residual_min': np.minimum(-wells.error, residual),
+            'residual_max': np.maximum(wells.error, residual),
+        })
+        self._profile_ranges = ranges.groupby(['kind', 'well']).agg({
+            'profile_min': 'min', 'profile_max': 'max',
+            'residual_min': 'min', 'residual_max': 'max',
+        })
+        self._selected_residual_ranges = ranges[wells.profile != 'initial'].groupby(['kind', 'well']).agg({
+            'residual_min': 'min', 'residual_max': 'max',
+        })
+
     def wells(self, profile):
         return self._wells.iloc[self._profile_rows[profile]]
+
+    def well_limits(self, kind, well, *, residual, include_initial=True):
+        ranges = self._selected_residual_ranges if residual and not include_initial else self._profile_ranges
+        lower = 'residual_min' if residual else 'profile_min'
+        upper = 'residual_max' if residual else 'profile_max'
+        return tuple(ranges.loc[(kind, well), [lower, upper]])
