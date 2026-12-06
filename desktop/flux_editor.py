@@ -15,6 +15,7 @@ class FluxEditor(QtWidgets.QDialog):
         self._bounds = bounds
         self._nodes = dict(nodes)
         self._selected = None
+        self._drag_offset = None
         self._plot = pg.PlotWidget()
         self._plot.setLabel('bottom', 'Age', units='Ma')
         self._plot.setLabel('left', 'Basal heat flux, mW/m²')
@@ -30,9 +31,10 @@ class FluxEditor(QtWidgets.QDialog):
         self._marker = self._plot.plot(pen=None, symbol='o', symbolSize=12,
                                       symbolBrush='#f6bc53', symbolPen=None)
         self._plot.scene().sigMouseClicked.connect(self._click)
+        self._plot.viewport().installEventFilter(self)
 
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(QtWidgets.QLabel('Click a dashed line to add or select a node.'))
+        layout.addWidget(QtWidgets.QLabel('Click a dashed line to add a node. Drag a node up or down to change its flux.'))
         layout.addWidget(self._plot, 1)
         fields = QtWidgets.QHBoxLayout()
         fields.addWidget(QtWidgets.QLabel('Flux, mW/m²'))
@@ -60,20 +62,57 @@ class FluxEditor(QtWidgets.QDialog):
 
     def _select(self, age):
         self._selected = age
-        self._flux.setText(format(self._nodes[age], '.17g'))
+        self._flux.setText(f'{self._nodes[age]:.4f}')
         self._remove.setEnabled(age not in (self._ages[0], self._ages[-1]))
         self._update()
 
     def _update(self):
-        ages, values = zip(*self.nodes())
+        nodes = self.nodes()
+        ages, values = zip(*nodes)
         self._line.setData(np.asarray(ages), np.asarray(values))
         self._marker.setData([self._selected], [self._nodes[self._selected]])
         try:
-            check_nodes(self._ages, self.nodes(), *self._bounds)
+            check_nodes(self._ages, nodes, *self._bounds)
         except ValueError as error:
             self._message.setText(str(error))
         else:
             self._message.clear()
+
+    def eventFilter(self, watched, event):
+        if watched is not self._plot.viewport():
+            return super().eventFilter(watched, event)
+        kind = event.type()
+        view = self._plot.getViewBox()
+        if kind == QtCore.QEvent.MouseButtonPress and event.button() == QtCore.Qt.LeftButton:
+            position = self._plot.mapToScene(event.pos())
+            if view.sceneBoundingRect().contains(position):
+                transform = self._plot.viewportTransform()
+
+                def distance(node):
+                    point = view.mapViewToScene(QtCore.QPointF(*node))
+                    return (transform.map(point) - event.localPos()).manhattanLength()
+
+                node = min(self._nodes.items(), key=distance)
+                if distance(node) <= 10:
+                    self._plot.setFocus(QtCore.Qt.MouseFocusReason)
+                    self._select(node[0])
+                    self._drag_offset = self._nodes[node[0]] - view.mapSceneToView(position).y()
+                    return True
+        elif self._drag_offset is not None:
+            if kind == QtCore.QEvent.MouseMove and event.buttons() & QtCore.Qt.LeftButton:
+                scene = self._plot.mapToScene(event.pos())
+                flux = view.mapSceneToView(scene).y() + self._drag_offset
+                lower, upper = self._bounds
+                flux = min(upper, max(lower, flux))
+                if flux != self._nodes[self._selected]:
+                    self._nodes[self._selected] = flux
+                    self._flux.setText(f'{flux:.4f}')
+                    self._update()
+                return True
+            if kind == QtCore.QEvent.MouseButtonRelease and event.button() == QtCore.Qt.LeftButton:
+                self._drag_offset = None
+                return True
+        return super().eventFilter(watched, event)
 
     def _click(self, event):
         view = self._plot.getViewBox()
@@ -97,12 +136,15 @@ class FluxEditor(QtWidgets.QDialog):
         self._select(age)
 
     def _edit_flux(self):
+        value = self._flux.text()
         try:
-            flux = finite_number('Flux', self._flux.text())
+            flux = finite_number('Flux', value)
         except ValueError as error:
             self._message.setText(str(error))
             return False
-        self._nodes[self._selected] = flux
+        if value != f'{self._nodes[self._selected]:.4f}':
+            self._nodes[self._selected] = flux
+            self._flux.setText(f'{flux:.4f}')
         self._update()
         return True
 

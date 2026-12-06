@@ -43,7 +43,8 @@ QTabWidget::pane { border: none; }
 QTabBar::tab { border: 1px solid #cccccc; border-radius: 6px; padding: 5px 18px; margin: 4px 3px 4px 0; }
 QTabBar::tab:selected { background: #242424; }
 QTableWidget { background: #111111; border: none; gridline-color: #aaaaaa; selection-background-color: #292929; }
-QTableWidget QLineEdit { border: none; background: #111111; padding: 5px 8px; }
+QLineEdit { border: 1px solid #ffffff; border-radius: 4px; background: #111111; padding: 3px 7px; }
+QTableWidget QLineEdit { padding: 2px 7px; }
 QPlainTextEdit { border: none; background: #111111; font-family: "DejaVu Sans Mono"; font-size: 10px; }
 QScrollBar:vertical { background: #111111; width: 10px; }
 QScrollBar::handle:vertical { background: #777777; min-height: 20px; }
@@ -75,18 +76,36 @@ class Task(QtCore.QRunnable):
         self._cancelled.set()
 
     def run(self):
+        if self._cancelled.is_set():
+            return
         try:
             result = self._function(self._signals.log.emit, self._cancelled.is_set)
         except Exception as error:
-            self._signals.error.emit(error)
+            if not self._cancelled.is_set():
+                self._signals.error.emit(error)
         else:
-            self._signals.result.emit(result)
+            if not self._cancelled.is_set():
+                self._signals.result.emit(result)
 
 
 class FolderTree(QtWidgets.QTreeWidget):
+    remove_requested = QtCore.pyqtSignal(object)
+
+    def contextMenuEvent(self, event):
+        item = self.itemAt(event.pos())
+        if item is None or item.parent() is not None:
+            return
+        directory = Path(item.data(0, QtCore.Qt.UserRole))
+        menu = QtWidgets.QMenu(self)
+        remove = menu.addAction('Remove')
+        remove.triggered.connect(lambda: self.remove_requested.emit(directory))
+        menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(event.globalPos())
+
     def mousePressEvent(self, event):
         item = self.itemAt(event.pos())
-        if item is not None and item.parent() is None and event.pos().x() >= self.visualItemRect(item).left():
+        if (event.button() == QtCore.Qt.LeftButton and item is not None and item.parent() is None
+                and event.pos().x() >= self.visualItemRect(item).left()):
             item.setExpanded(not item.isExpanded())
         super().mousePressEvent(event)
 
@@ -120,6 +139,13 @@ class FolderChoice(QtWidgets.QComboBox):
         if select or self.currentIndex() < 0:
             self.setCurrentIndex(index)
 
+    def remove_folder(self, directory):
+        index = self.findData(str(directory))
+        if index >= 0:
+            self.removeItem(index)
+            if not self.count():
+                self.setEnabled(False)
+
 
 class ViewerHost(QtWidgets.QWidget):
     cache = OrderedDict()
@@ -141,6 +167,23 @@ class ViewerHost(QtWidgets.QWidget):
             if widget:
                 widget.deleteLater()
         self.viewer = None
+
+    @classmethod
+    def evict(cls, directory):
+        path = str(directory)
+        for signature in list(cls.cache):
+            if signature[0] == path:
+                del cls.cache[signature]
+
+    def discard(self, directory):
+        if self.directory is None or self.directory[0] != str(directory):
+            return
+        self.generation += 1
+        self.directory = None
+        if self.task is not None:
+            self.task.cancel()
+            self.task = None
+        self.clear()
 
     def load(self, directory, preferred=None):
         directory = Path(directory).resolve()
@@ -237,6 +280,7 @@ class ModePage(QtWidgets.QWidget):
         self.tree = FolderTree(); self.tree.setHeaderHidden(True); self.tree.setExpandsOnDoubleClick(False)
         self.tree.setIndentation(18)
         self.tree.currentItemChanged.connect(self.select_item)
+        self.tree.remove_requested.connect(self.window.remove_source)
         sidebar_layout.addWidget(self.tree)
         columns.addWidget(sidebar)
         right = QtWidgets.QSplitter(QtCore.Qt.Vertical)
@@ -293,6 +337,7 @@ class ModePage(QtWidgets.QWidget):
             self._manual_nodes = {}
             self._ages = {}
             self._age_task = None
+            self._age_source = None
             self._edit_nodes_button = QtWidgets.QPushButton('Edit flux nodes…')
             self._edit_nodes_button.clicked.connect(self._edit_nodes)
             fields.addRow(self._edit_nodes_button)
@@ -429,6 +474,7 @@ class ModePage(QtWidgets.QWidget):
 
         def loaded(ages):
             self._age_task = None
+            self._age_source = None
             if self.active == source and not self.running and self.editors['flux-start'].currentIndex() == 2:
                 self._ages[source] = (signature, ages)
                 try:
@@ -456,12 +502,16 @@ class ModePage(QtWidgets.QWidget):
 
         def failed(error):
             self._age_task = None
+            self._age_source = None
             self._update_inverse_fields()
             self.append_log(str(error))
 
-        self._age_task = Task(work)
+        task = Task(work)
+        self._age_task = task
+        self._age_source = source
         self._update_inverse_fields()
-        self._age_task.start(loaded, failed)
+        task.start(lambda ages: loaded(ages) if self._age_task is task else None,
+                   lambda error: failed(error) if self._age_task is task else None)
 
     def add_directory(self, directory):
         directory = Path(directory).resolve()
@@ -492,6 +542,25 @@ class ModePage(QtWidgets.QWidget):
         self.source_choice.add_folder(directory)
         self.result_choice.add_folder(directory, f'Input preview · {directory.name}', select=False)
         self.append_log(f'Loaded folder: {directory}')
+
+    def remove_directory(self, directory):
+        item = self.sources.pop(directory, None)
+        if item is None:
+            return
+        self.latest_results.pop(directory, None)
+        if self.inverse:
+            self._manual_nodes.pop(directory, None)
+            self._ages.pop(directory, None)
+            if self._age_source == directory:
+                self._age_task.cancel()
+                self._age_task = None
+                self._age_source = None
+        self.viewer.discard(directory)
+        with QtCore.QSignalBlocker(self.tree):
+            self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(item))
+        self.source_choice.remove_folder(directory)
+        self.result_choice.remove_folder(directory)
+        self.source_changed()
 
     @property
     def active(self):
@@ -678,6 +747,10 @@ class StandalonePage(QtWidgets.QWidget):
             final = directory / 'final_solution'
             self.viewer.load(final if final.is_dir() else directory)
 
+    def remove_directory(self, directory):
+        self.viewer.discard(directory)
+        self.choice.remove_folder(directory)
+
     def pick_folder(self):
         if self.task:
             return
@@ -852,6 +925,15 @@ class Window(QtWidgets.QWidget):
         if 'viewer' in self.pages:
             self.pages['viewer'].choice.add_folder(path, label, select=False)
 
+    def remove_source(self, directory):
+        for page in self.pages.values():
+            if isinstance(page, ModePage) and page.running and page.active == directory:
+                page.append_log('Stop the calculation before removing its input folder.')
+                return
+        ViewerHost.evict(directory)
+        for page in self.pages.values():
+            page.remove_directory(directory)
+
     def set_heading(self, text, back):
         self.title_bar.brand.setText(text)
         self.title_bar.back.setVisible(back)
@@ -910,4 +992,6 @@ def run_gui():
     if '--ui-test' in sys.argv:
         import ui_check
         ui_check.attach(window, sys.argv[sys.argv.index('--ui-test')+1:])
-    sys.exit(app.exec_())
+    exit_code = app.exec_()
+    QtCore.QThreadPool.globalInstance().waitForDone()
+    sys.exit(exit_code)
