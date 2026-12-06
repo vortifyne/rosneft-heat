@@ -87,9 +87,18 @@ for copyright_file in Path('/usr/share/doc').glob('*/copyright'):
     shutil.copy2(copyright_file, licenses / (copyright_file.parent.name + '.copyright'))
 subprocess.run(['python3', '-m', 'pip', 'freeze'], stdout=(APP / 'python-dependencies.txt').open('w'), check=True)
 shutil.copytree(ROOT / 'docs/user', APP / 'docs')
+revision = dirty = None
+if (ROOT / '.git').exists():
+    git = ['git', '-c', f'safe.directory={ROOT}']
+    try:
+        revision = subprocess.check_output([*git, 'rev-parse', 'HEAD'], cwd=ROOT,
+                                           text=True, stderr=subprocess.DEVNULL).strip()
+        dirty = bool(subprocess.check_output([*git, 'status', '--porcelain'], cwd=ROOT,
+                                             text=True, stderr=subprocess.DEVNULL))
+    except (OSError, subprocess.CalledProcessError):
+        pass
 (APP / 'build-info.json').write_text(json.dumps({
-    'revision': subprocess.check_output(['git', '-c', f'safe.directory={ROOT}', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-    'dirty': bool(subprocess.check_output(['git', '-c', f'safe.directory={ROOT}', 'status', '--porcelain'], cwd=ROOT, text=True)),
+    'revision': revision, 'dirty': dirty,
     'format': 'basin-solver-unified', 'platform': 'Linux x86_64 / Ubuntu 24.04 build'}, indent=2))
 for path in APP.rglob('*'):
     if not path.is_symlink():
