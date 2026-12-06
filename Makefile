@@ -1,12 +1,11 @@
 .DEFAULT_GOAL := help
 
 .PHONY: help docker-image \
-        docker-debug docker-release docker-test docker-bench \
-        local-debug local-release local-test local-bench report clean clean-deps
+        docker-debug docker-release docker-test \
+        local-debug local-release local-test report clean clean-deps
 
 DOCKER_IMAGE ?= heat-env
 JOBS ?= 4
-BENCH_ARGS ?=
 
 DOCKER_RUN = docker run --rm \
 	--user $(shell id -u):$(shell id -g) \
@@ -18,7 +17,7 @@ DOCKER_RUN = docker run --rm \
 	$(DOCKER_IMAGE)
 
 help:
-	@echo "make {docker,local}-{debug,release,test,bench} [JOBS=4]"
+	@echo "make {docker,local}-{debug,release,test} [JOBS=4]"
 	@echo "make report | docker-image | clean | clean-deps"
 
 docker-image:
@@ -42,14 +41,6 @@ local-test:
 	cmake --preset test
 	cmake --build --preset test --parallel $(JOBS)
 	ctest --preset test
-
-docker-bench:
-	$(DOCKER_RUN) bash -c 'cmake --preset docker-bench && cmake --build --preset docker-bench --parallel $(JOBS) --target benchmarks && build/docker/bench/benchmarks $(BENCH_ARGS)'
-
-local-bench:
-	cmake --preset bench
-	cmake --build --preset bench --parallel $(JOBS) --target benchmarks
-	build/local/bench/benchmarks $(BENCH_ARGS)
 
 report-old:
 	latexmk -pdf -cd -outdir=../../build/report -interaction=nonstopmode -halt-on-error docs/report/report.tex

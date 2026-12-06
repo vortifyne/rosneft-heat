@@ -1,13 +1,9 @@
 cmake_minimum_required(VERSION 3.28)
 
 option(BUILD_TESTING "Build automated checks" OFF)
-option(HEAT_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
 
 if(BUILD_TESTING)
   list(APPEND VCPKG_MANIFEST_FEATURES tests)
-endif()
-if(HEAT_BUILD_BENCHMARKS)
-  list(APPEND VCPKG_MANIFEST_FEATURES benchmarks)
 endif()
 
 project(heat_solver VERSION 0.1.0 LANGUAGES CXX C)
@@ -146,14 +142,4 @@ if(BUILD_TESTING)
     GTest::gtest PkgConfig::PETSc MPI::MPI_CXX
   )
   gtest_discover_tests(basin_heat_tests PROPERTIES LABELS basin)
-endif()
-
-if(HEAT_BUILD_BENCHMARKS)
-  find_package(benchmark CONFIG REQUIRED)
-  add_executable(benchmarks benchmarks/solvers.cpp)
-  heat_configure_target(benchmarks)
-  target_link_libraries(benchmarks PRIVATE basin_heat_forward benchmark::benchmark PkgConfig::PETSc MPI::MPI_CXX)
-  target_compile_definitions(benchmarks PRIVATE
-    "HEAT_BENCHMARK_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
-  )
 endif()

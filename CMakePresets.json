@@ -17,8 +17,7 @@
           "value": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
         },
         "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed/local/${presetName}",
-        "BUILD_TESTING": "OFF",
-        "HEAT_BUILD_BENCHMARKS": "OFF"
+        "BUILD_TESTING": "OFF"
       }
     },
     {
@@ -66,22 +65,6 @@
       "cacheVariables": {
         "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed/docker/${presetName}"
       }
-    },
-    {
-      "name": "bench",
-      "inherits": "base",
-      "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "HEAT_BUILD_BENCHMARKS": "ON"
-      }
-    },
-    {
-      "name": "docker-bench",
-      "inherits": "bench",
-      "binaryDir": "${sourceDir}/build/docker/bench",
-      "cacheVariables": {
-        "VCPKG_INSTALLED_DIR": "${sourceDir}/vcpkg_installed/docker/${presetName}"
-      }
     }
   ],
   "buildPresets": [
@@ -108,14 +91,6 @@
     {
       "name": "docker-test",
       "configurePreset": "docker-test"
-    },
-    {
-      "name": "bench",
-      "configurePreset": "bench"
-    },
-    {
-      "name": "docker-bench",
-      "configurePreset": "docker-bench"
     }
   ],
   "testPresets": [
