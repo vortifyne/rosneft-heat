@@ -147,6 +147,14 @@ class FolderChoice(QtWidgets.QComboBox):
                 self.setEnabled(False)
 
 
+class LinearStartEdit(QtWidgets.QLineEdit):
+    def showEvent(self, event):
+        super().showEvent(event)
+        palette = self.palette()
+        palette.setColor(QtGui.QPalette.PlaceholderText, QtCore.Qt.white)
+        self.setPalette(palette)
+
+
 class ViewerHost(QtWidgets.QWidget):
     cache = OrderedDict()
     loaded = QtCore.pyqtSignal()
@@ -317,10 +325,10 @@ class ModePage(QtWidgets.QWidget):
                 editor.addItems(self.engine.CHOICES[key])
                 default = 'final' if inverse and key == 'snapshots' else self.defaults.get(key, 'off')
                 editor.setCurrentText(default)
+            elif key in ('flux-init-aver', 'flux-init-diff'):
+                editor = LinearStartEdit()
             else:
                 default = self.defaults.get(key, '')
-                if key in ('flux-init-aver', 'flux-init-diff'):
-                    default = ''
                 editor = QtWidgets.QLineEdit(self.format_value(default))
                 if key in ('flux-csv', 'flux-init-csv'):
                     editor.setPlaceholderText('Path to flux CSV')
