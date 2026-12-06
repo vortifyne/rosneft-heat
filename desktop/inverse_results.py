@@ -2,6 +2,33 @@
 from pathlib import Path
 
 
+def read_progress(path):
+    import numpy as np
+    import pandas as pd
+
+    progress = pd.read_csv(path)
+    if progress.empty:
+        raise ValueError('The solver recorded no forward evaluations.')
+    keys = ('iteration', 'evaluation', 'objective')
+    if not set(keys).issubset(progress.columns):
+        raise ValueError('progress.csv is missing iteration, evaluation or objective.')
+    for key in (*keys, 'temperature_rmse_c', 'vitrinite_rmse_pp'):
+        if key in progress:
+            try:
+                progress[key] = pd.to_numeric(progress[key])
+            except ValueError as error:
+                raise ValueError(f'progress.csv has a non-numeric {key}.') from error
+    if not np.isfinite(progress[list(keys)].to_numpy()).all():
+        raise ValueError('progress.csv has missing or non-finite required values.')
+    for key in ('iteration', 'evaluation'):
+        if (progress[key] < 0).any() or (progress[key] % 1 != 0).any():
+            raise ValueError(f'progress.csv requires non-negative integer values for {key}.')
+    if not progress.evaluation.is_unique:
+        raise ValueError('progress.csv has duplicate evaluation numbers.')
+    progress['evaluation'] = progress.evaluation.map(int)
+    return progress.set_index('evaluation')
+
+
 def find_history_directory(directory):
     """Find diagnostics for a run or one of its organized XLSX solution folders."""
     directory = Path(directory)
@@ -27,19 +54,21 @@ class InverseHistory:
 
         directory = Path(directory)
         self.directory = directory / 'internal' if (directory / 'internal').is_dir() else directory
-        self.progress = pd.read_csv(self.directory / 'progress.csv').set_index('evaluation', verify_integrity=True)
-        if self.progress.empty:
-            raise ValueError('The solver recorded no forward evaluations.')
+        self.progress = read_progress(self.directory / 'progress.csv')
         if (self.directory / 'flux_history.csv').is_file():
             self.flux = pd.read_csv(self.directory / 'flux_history.csv')
-            self._wells = pd.read_csv(self.directory / 'well_history.csv', dtype={'well': str})
+            self._wells = pd.read_csv(self.directory / 'well_history.csv', converters={'well': str})
             self.profiles = ('initial', *(f'eval_{n}' for n in self.progress.index), 'final')
         elif self.directory == directory:
-            initial = pd.read_csv(self.directory / 'initial_parameters.csv')
-            final = pd.read_csv(self.directory / 'parameters.csv')
-            self.flux = initial[['age_ma']].assign(initial=initial.basal_heat_flux_mw_m2,
-                                                   final=final.basal_heat_flux_mw_m2)
-            self._wells = pd.read_csv(self.directory / 'observations.csv', dtype={'well': str}).assign(profile='final')
+            initial = pd.read_csv(self.directory / 'initial_parameters.csv').set_index('age_ma')
+            final = pd.read_csv(self.directory / 'parameters.csv').set_index('age_ma')
+            if (not initial.index.is_unique or not final.index.is_unique
+                    or not initial.index.sort_values().equals(final.index.sort_values())):
+                raise ValueError('Initial and final flux must have the same distinct ages.')
+            self.flux = initial[['basal_heat_flux_mw_m2']].rename(columns={'basal_heat_flux_mw_m2': 'initial'})
+            self.flux['final'] = final.basal_heat_flux_mw_m2
+            self.flux = self.flux.sort_index(ascending=False).reset_index()
+            self._wells = pd.read_csv(self.directory / 'observations.csv', converters={'well': str}).assign(profile='final')
             self.profiles = ('final',)
         else:
             raise ValueError('The result is missing flux_history.csv.')
@@ -52,6 +81,10 @@ class InverseHistory:
             raise ValueError('Inverse history contains non-finite results.')
 
         wells = self._wells
+        if wells.well.str.strip().eq('').any():
+            raise ValueError('Inverse history contains an unnamed well.')
+        if wells.error.lt(0).any():
+            raise ValueError('Measurement error cannot be negative.')
         residual = wells.observed - wells.calculated
         ranges = pd.DataFrame({
             'kind': wells.kind, 'well': wells.well,

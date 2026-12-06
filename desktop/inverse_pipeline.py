@@ -114,7 +114,7 @@ def check_results(source, directory):
     from inverse_results import InverseHistory
 
     history = InverseHistory(directory)
-    original = pd.read_csv(history.directory / 'input/observations.csv', dtype={'well': str})
+    original = pd.read_csv(history.directory / 'input/observations.csv', converters={'well': str})
     for profile in history.profiles:
         compared = history.wells(profile)
         if len(original) != len(compared):

@@ -61,11 +61,16 @@ def numeric_sheet(book, sheet, columns, cancelled):
         return None
 
 
+def property_value_columns(columns):
+    return tuple(
+        next((column for column in columns if str(column).startswith(prefix) and '[' in str(column)), None)
+        for prefix in ('Top', 'Bot', 'Aver')
+    )
+
+
 def compatible(columns):
     required = {'X', 'Time_Ma', 'Z_Top [m]', 'Z_Bot [m]', 'Z_Aver [m]'}
-    return required.issubset(columns) and all(
-        any(str(c).startswith(part) and '[' in str(c) for c in columns)
-        for part in ('Top', 'Bot', 'Aver'))
+    return required.issubset(columns) and all(property_value_columns(columns))
 
 
 def read_layers(path, *, properties_only=False, cancelled=lambda: False):
@@ -113,8 +118,7 @@ def load_directory(directory, emit=lambda _: None, cancelled=lambda: False):
             prop = path.stem
             properties.append(prop)
             data[prop] = layers
-            column = next(name for name in next(iter(layers.values())).columns
-                          if name.startswith('Aver') and '[' in name)
+            column = property_value_columns(next(iter(layers.values())).columns)[-1]
             units[prop] = column.split('[', 1)[1].rstrip(']')
         except InterruptedError:
             raise

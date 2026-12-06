@@ -293,7 +293,7 @@ class InversePlotHost(QtWidgets.QWidget):
             from inverse_plots import InversePlots
             self.plots = InversePlots()
             self._layout.addWidget(self.plots)
-        if directory == self._directory:
+        if directory is not None and directory == self._directory:
             return
         self.cancel()
         self._directory = directory
@@ -313,6 +313,7 @@ class InversePlotHost(QtWidgets.QWidget):
         def failed(error):
             if generation == self._generation:
                 self._task = None
+                self._directory = None
                 self.plots.reset(str(error))
                 self._log(str(error))
 
