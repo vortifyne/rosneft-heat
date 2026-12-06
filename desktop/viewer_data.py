@@ -2,7 +2,7 @@
 from pathlib import Path
 import re
 
-_NUMBER = rb'([-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][-+]?[0-9]+)?)'
+_NUMBER = rb'([0-9.Ee+-]+)'
 _ROW = re.compile(rb'<row r="([0-9]+)">' + b''.join(
     rb'<c r="' + bytes([letter]) + rb'\1" t="n"><v>' + _NUMBER + rb'</v></c>'
     for letter in range(ord('A'), ord('I'))) + rb'</row>')
@@ -30,18 +30,26 @@ def numeric_sheet(book, sheet, columns, cancelled):
             if not end and stop < len(b'</row>'):
                 stop = 0
             pos = 0
-            values = bytearray()
+            values = []
             for match in _ROW.finditer(body, 0, stop):
                 if match.start() != pos or int(match[1]) != next_row:
                     return None
                 next_row += 1
-                values.extend(b' '.join(match.groups()[1:]))
-                values.append(32)
+                values.append(b' '.join(match.groups()[1:]))
                 pos = match.end()
             if pos != stop:
                 return None
             if values:
-                chunks.append(np.fromstring(bytes(values), sep=' ').reshape(-1, 8))
+                count = 8 * len(values)
+                # The last token detects a partial parse even in the final cell
+                values.append(b'0')
+                try:
+                    parsed = np.fromstring(b' '.join(values), sep=' ')
+                except ValueError:
+                    return None
+                if parsed.size != count + 1:
+                    return None
+                chunks.append(parsed[:-1].reshape(-1, 8))
             if end:
                 break
             block = raw.read(512 * 1024)
@@ -53,11 +61,16 @@ def numeric_sheet(book, sheet, columns, cancelled):
         return None
 
 
+def property_value_columns(columns):
+    return tuple(
+        next((column for column in columns if str(column).startswith(prefix) and '[' in str(column)), None)
+        for prefix in ('Top', 'Bot', 'Aver')
+    )
+
+
 def compatible(columns):
     required = {'X', 'Time_Ma', 'Z_Top [m]', 'Z_Bot [m]', 'Z_Aver [m]'}
-    return required.issubset(columns) and all(
-        any(str(c).startswith(part) and '[' in str(c) for c in columns)
-        for part in ('Top', 'Bot', 'Aver'))
+    return required.issubset(columns) and all(property_value_columns(columns))
 
 
 def read_layers(path, *, properties_only=False, cancelled=lambda: False):
@@ -83,10 +96,14 @@ def read_layers(path, *, properties_only=False, cancelled=lambda: False):
         return layers
 
 
+def workbook_paths(directory):
+    return sorted(path for path in Path(directory).iterdir()
+                  if path.suffix.lower() == '.xlsx' and not path.name.startswith('~$'))
+
+
 def load_directory(directory, emit=lambda _: None, cancelled=lambda: False):
     data, properties, units = {}, [], {}
-    files = sorted(path for path in Path(directory).iterdir()
-                   if path.suffix.lower() == '.xlsx' and not path.name.startswith('~$'))
+    files = workbook_paths(directory)
     if not files:
         raise ValueError('The selected folder contains no XLSX files.')
     for path in files:
@@ -101,8 +118,7 @@ def load_directory(directory, emit=lambda _: None, cancelled=lambda: False):
             prop = path.stem
             properties.append(prop)
             data[prop] = layers
-            column = next(name for name in next(iter(layers.values())).columns
-                          if name.startswith('Aver') and '[' in name)
+            column = property_value_columns(next(iter(layers.values())).columns)[-1]
             units[prop] = column.split('[', 1)[1].rstrip(']')
         except InterruptedError:
             raise

@@ -16,11 +16,12 @@ import threading
 import time
 import uuid
 
-EDITABLE = ('dx', 'dz', 'dt-ma', 'rdp-tol', 'linear-method', 'pc',
+COMMON_PARAMETERS = ('dx', 'dz', 'dt-ma', 'rdp-tol', 'min-cell-height', 'snapshots',
+            'pc', 'fgmres-restart', 'ilu-level', 'pc-reuse',
             'linear-rtol', 'linear-atol', 'linear-maxiter',
             'nonlinear-rtol', 'nonlinear-atol', 'nonlinear-maxiter')
-CHOICES = {'linear-method': ('gmres', 'bicgstab', 'lu'),
-           'pc': ('ilu', 'ilu2', 'gamg', 'boomeramg')}
+EDITABLE = (*COMMON_PARAMETERS, 'flux-csv')
+CHOICES = {'pc': ('ilu', 'gamg'), 'pc-reuse': ('none', 'step'), 'snapshots': ('all', 'final')}
 REQUIRED = ('Depth.xlsx', 'Lithology.xlsx', 'Porosity.xlsx', 'Tsurf.xlsx',
             'Heat_Flow_Basal.xlsx', 'lithotype_properties.xlsx')
 _STOP_GRACE_S = 3.0
@@ -66,7 +67,11 @@ def validate_options(options: dict[str, str]) -> dict[str, str]:
     checked = {}
     for key, value in options.items():
         value = str(value).strip()
-        if key in CHOICES:
+        if key == 'flux-csv':
+            if not value:
+                continue
+            value = csv_path(key, value)
+        elif key in CHOICES:
             if value not in CHOICES[key]:
                 raise ValueError(f'{key}: select one of {", ".join(CHOICES[key])}')
         else:
@@ -74,12 +79,12 @@ def validate_options(options: dict[str, str]) -> dict[str, str]:
                 number = float(value)
             except ValueError:
                 raise ValueError(f'{key}: enter a number') from None
-            nonnegative = key == 'rdp-tol' or key.endswith(('-rtol', '-atol'))
+            nonnegative = key in ('rdp-tol', 'ilu-level') or key.endswith(('-rtol', '-atol'))
             if not math.isfinite(number) or (number < 0 if nonnegative else number <= 0):
                 raise ValueError(f'{key}: expected a finite {"non-negative" if nonnegative else "positive"} value')
             if key.endswith('-rtol') and number >= 1:
                 raise ValueError(f'{key}: relative tolerance must be less than 1')
-            if key.endswith('-maxiter'):
+            if key.endswith('-maxiter') or key in ('ilu-level', 'fgmres-restart'):
                 if not number.is_integer() or number > 2147483647:
                     raise ValueError(f'{key}: expected a positive integer up to 2147483647')
                 value = str(int(number))
@@ -87,6 +92,13 @@ def validate_options(options: dict[str, str]) -> dict[str, str]:
                 value = format(number, '.17g')
         checked[key] = value
     return checked
+
+
+def csv_path(key, value):
+    path = Path(value).expanduser().resolve()
+    if not path.is_file():
+        raise ValueError(f'{key}: file does not exist: {path}')
+    return str(path)
 
 
 def create_run_directory(source: Path, output: Path, run_name: str | None = None) -> Path:
@@ -107,13 +119,13 @@ def create_run_directory(source: Path, output: Path, run_name: str | None = None
     return directory
 
 
-def validate_input(directory: Path, inverse=False) -> None:
+def validate_input(directory: Path, inverse=False, *, flux_csv=False) -> None:
     """Validate workbook structures before invoking the existing converter."""
     import numpy as np
     import pandas as pd
     if not directory.is_dir():
         raise ValueError(f'Input directory does not exist: {directory}')
-    required = tuple(name for name in REQUIRED if name != 'Heat_Flow_Basal.xlsx') if inverse else REQUIRED
+    required = tuple(name for name in REQUIRED if name != 'Heat_Flow_Basal.xlsx') if inverse or flux_csv else REQUIRED
     if inverse:
         required += ('TemperatureWellData.xlsx', 'VitriniteWellData.xlsx')
     missing = [name for name in required if not (directory / name).is_file()]
@@ -146,7 +158,7 @@ def validate_input(directory: Path, inverse=False) -> None:
         raise ValueError('At least two configuration ages are required')
     lithology_codes = set()
     for filename in (name for name in REQUIRED[1:-1]
-                     if not inverse or name != 'Heat_Flow_Basal.xlsx' or (directory / name).is_file()):
+                     if name != 'Heat_Flow_Basal.xlsx' or (directory / name).is_file()):
         pages = workbook(filename, sheet_name=None)
         if set(pages) != set(geometry):
             raise ValueError(f'{filename}: layer sheets do not match Depth.xlsx')
@@ -198,6 +210,8 @@ class Cancelled(Exception):
 
 
 class Pipeline:
+    inverse = False
+
     def __init__(self, emit=lambda line: None):
         self.emit = emit
         self.cancelled = threading.Event()
@@ -244,7 +258,7 @@ class Pipeline:
             lines = (pending + decoder.decode(data, final=final)).split('\n')
             pending = lines.pop()
             for line in lines:
-                if line.strip() == 'PETSc/MPI initialized':
+                if line.strip() in ('PETSc/MPI initialized', 'Reading prepared input data...'):
                     initialized = True
                 write(line.rstrip())
             if final and pending:
@@ -317,14 +331,22 @@ class Pipeline:
             with self.lock:
                 self.process = None
 
-    def run(self, source: Path, output: Path, options: dict[str, str], run_name: str | None = None) -> Path:
+    def solver_arguments(self, options, internal, nodes):
+        return [item for key, value in options.items() for item in ('--' + key, value)]
+
+    def run(self, source: Path, output: Path, options: dict[str, str], run_name: str | None = None,
+            *, nodes=()) -> Path:
         source, output = source.resolve(), output.resolve()
-        options = validate_options(options)
+        validate = self.validate_options
+        options = validate(options)
         if not source.is_dir():
             raise ValueError(f'Input directory does not exist: {source}')
         directory = create_run_directory(source, output, run_name)
         self.directory = directory
-        with (directory / 'run.log').open('w', encoding='utf-8', buffering=1) as log:
+        internal = directory / 'internal'
+        internal.mkdir()
+        command = [*self_command(), *(['--inverse'] if self.inverse else [])]
+        with (internal / 'run.log').open('w', encoding='utf-8', buffering=1) as log:
             def write(message):
                 line = f'[{datetime.now().astimezone().isoformat(timespec="seconds")}] {message}'
                 log.write(line + '\n')
@@ -341,26 +363,23 @@ class Pipeline:
 
             status = 'error'
             try:
+                arguments = self.solver_arguments(options, internal, nodes)
                 stage('validate', 'Validating Excel workbooks')
-                execute([*self_command(), '--validate', str(source)])
+                validate_command = [*command, '--validate', str(source)]
+                if 'flux-csv' in options:
+                    validate_command.append('--flux-csv')
+                execute(validate_command)
                 stage('prepare', 'Preparing input data')
-                execute([*self_command(), '--prepare', str(source), str(directory / 'input')])
-                defaults = read_defaults()
-                settings = dict(defaults, **options)
-                (directory / 'configuration.json').write_text(json.dumps(settings, indent=2), encoding='utf-8')
-                arguments = []
-                for key, value in settings.items():
-                    if value != 'none':
-                        arguments.extend(['--' + key, value])
-                stage('solve', 'Calculating temperature and EASY%Ro')
-                execute([*solver_command(), str(directory / 'input'), str(directory), *arguments],
+                execute([*command, '--prepare', str(source), str(internal / 'input')])
+                stage('solve', 'Recovering basal heat flux' if self.inverse else 'Calculating temperature and EASY%Ro')
+                execute([*solver_command(self.inverse), str(internal / 'input'), str(internal), *arguments],
                         initialization_timeout=60)
                 stage('export', 'Exporting Excel results')
-                execute([*self_command(), '--export', str(source), str(directory)])
+                execute([*command, '--export', str(source), str(directory), '--organized'])
                 stage('check', 'Checking results')
-                execute([*self_command(), '--check-results', str(source), str(directory)])
+                execute([*command, '--check-results', str(source), str(directory)])
                 try:
-                    profile.save(directory)
+                    profile.save(directory, inverse=self.inverse)
                 except (OSError, ValueError) as error:
                     write(f'Performance report unavailable: {error}')
                 status = 'success'
@@ -374,27 +393,44 @@ class Pipeline:
                 write(f'ERROR: {error}')
                 raise
             finally:
-                (directory / 'status.json').write_text(json.dumps({
-                    'status': status, 'finished': datetime.now().astimezone().isoformat(),
-                    'input': str(source), 'output': str(directory)}, indent=2), encoding='utf-8')
+                path = internal / 'status.json'
+                details = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+                details.update(status=status, finished=datetime.now().astimezone().isoformat(),
+                               input=str(source), output=str(directory))
+                path.write_text(json.dumps(details, indent=2), encoding='utf-8')
+
+    validate_options = staticmethod(validate_options)
 
 
 def check_results(source: Path, directory: Path, *, inverse=False):
     """Require complete XLSX outputs matching the native fields and recovered flux."""
+    internal = directory / 'internal'
+    if not internal.is_dir():
+        internal = directory
+    if not inverse:
+        check_solution(source, directory, internal)
+    elif internal == directory:
+        check_solution(source, directory, internal / 'forward', internal / 'parameters.csv')
+    else:
+        check_solution(source, directory / 'initial_solution', internal / 'initial_forward',
+                       internal / 'initial_parameters.csv')
+        check_solution(source, directory / 'final_solution', internal / 'forward', internal / 'parameters.csv')
+
+
+def check_solution(source, directory, field_directory, flux_path=None):
     import numpy as np
     import pandas as pd
     from basin_data import _layer_sort_key
     from basin_snapshot import read_snapshot
     from viewer_data import read_layers
     geometry = read_layers(source / 'Depth.xlsx')
-    field_directory = directory / 'forward' if inverse else directory
     fields = pd.read_csv(field_directory / 'fields.csv', float_precision='round_trip')
     fields = fields.set_index(['age_ma', 'layer_id', 'x'])
     layer_ids = {name: index + 1 for index, name in enumerate(sorted(geometry, key=_layer_sort_key))}
     outputs = [('Temperature.xlsx', 'temperature'),
                ('Sweeney_Burnham_1990_EASY_Ro.xlsx', 'reflectance')]
-    if inverse:
-        flux = pd.read_csv(directory / 'parameters.csv', float_precision='round_trip').set_index('age_ma')
+    if flux_path is not None:
+        flux = pd.read_csv(flux_path, float_precision='round_trip').iloc[::-1]
         outputs.append(('Heat_Flow_Basal.xlsx', 'flux'))
     for name, quantity in outputs:
         frames = read_layers(directory / name)
@@ -407,7 +443,7 @@ def check_results(source: Path, directory: Path, *, inverse=False):
             if not np.isfinite(actual).all():
                 raise ValueError(f'{name} / {layer}: invalid calculated values')
             if quantity == 'flux':
-                q = frame.iloc[:, 1].map(flux.basal_heat_flux_mw_m2).to_numpy()
+                q = np.interp(frame.iloc[:, 1], flux.age_ma, flux.basal_heat_flux_mw_m2)
                 expected = np.column_stack((q, q, q))
             else:
                 index = pd.MultiIndex.from_arrays([

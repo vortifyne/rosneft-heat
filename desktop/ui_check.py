@@ -50,7 +50,7 @@ def attach(window, arguments):
                 rect=page[0].tree.visualItemRect(item)
                 QtTest.QTest.mouseClick(page[0].tree.viewport(),QtCore.Qt.LeftButton,pos=rect.center())
                 assert item.isExpanded()
-                assert len(page[0].editors)==12
+                assert 'min-cell-height' in page[0].editors and 'linear-method' not in page[0].editors
                 save('forward-main.png')
                 if '--portal' in arguments:
                     page[0].pick_button.click()
@@ -73,7 +73,7 @@ def attach(window, arguments):
                 phase[0]='forward-stop'
             elif state=='forward-stop':
                 if page[0].running:return
-                assert json.loads((page[0].runner.directory/'status.json').read_text())['status']=='cancelled'
+                assert json.loads((page[0].runner.directory/'internal/status.json').read_text())['status']=='cancelled'
                 report['forward_stop_checked']=True
                 assert page[0].runner.directory.name == f'{forward_data.name}_run-{page[0].run_name.text()}'
                 page[0].add_result(forward_result)
@@ -95,18 +95,27 @@ def attach(window, arguments):
                 assert len(viewer.plot_widget.items())>0
                 save('forward-visualize.png')
                 report['forward_viewer_properties']=viewer.properties
+                window.remove_source(forward_data.resolve())
+                page[0].flush_log()
+                assert f'Unloaded folder: {forward_data.resolve()}' in page[0].log.toPlainText().splitlines()
+                assert page[0].source_choice.findData(str(forward_data.resolve())) == -1
+                report['unload_log_checked']=True
                 window.title_bar.back.click();assert window.stack.currentWidget() is window.home
                 window.open_page('inverse');page[0]=window.pages['inverse']
                 page[0].add_directory(inverse_data)
                 assert page[0].tree.topLevelItem(0).childCount()>=7
-                assert len(page[0].editors)==16
+                assert page[0].editors['regularization'].text() == '0'
+                assert page[0].table.isRowHidden(page[0].parameter_rows['guess1d-well'])
+                page[0].editors['flux-init-guess1d'].setCurrentText('on')
+                assert not page[0].table.isRowHidden(page[0].parameter_rows['guess1d-well'])
+                page[0].editors['flux-init-guess1d'].setCurrentText('off')
                 save('inverse-main.png')
                 page[0].start_button.click();assert page[0].running
                 QtCore.QTimer.singleShot(800,page[0].stop_button.click)
                 phase[0]='inverse-stop'
             elif state=='inverse-stop':
                 if page[0].running:return
-                assert json.loads((page[0].runner.directory/'status.json').read_text())['status']=='cancelled'
+                assert json.loads((page[0].runner.directory/'internal/status.json').read_text())['status']=='cancelled'
                 report['inverse_stop_checked']=True
                 page[0].add_result(inverse_result)
                 page[0].tabs.setCurrentIndex(1);phase[0]='inverse-view'
@@ -127,25 +136,140 @@ def attach(window, arguments):
                 assert viewer._frame is viewer._get_pdata('Temperature').frame(len(viewer.current_times)-1)
                 assert viewer._loading_overlay.isHidden()
                 save('inverse-simple.png')
-                page[0].advanced_button.click()
-                assert page[0].views.currentIndex()==1 and not page[0].advanced.listDataItems()
-                assert page[0].advanced.getPlotItem().getAxis('left').labelText=='q'
-                before=page[0].advanced.viewRange()
-                QtTest.QTest.mouseClick(page[0].advanced.viewport(),QtCore.Qt.LeftButton)
-                assert page[0].advanced.viewRange()==before
-                save('inverse-advanced.png')
-                report['advanced_inert_empty_axes']=True
-                page[0].simple_button.click();assert page[0].views.currentIndex()==0
+                page[0].views.setCurrentIndex(1)
+                phase[0]='inverse-graphs'
+            elif state=='inverse-graphs':
+                if page[0].history.loading:return
+                plots=page[0].history.plots
+                assert plots.stack.currentIndex()==1, plots.message.text()
+                save('inverse-flux.png')
+                if plots.profile.count() > 1:
+                    import numpy as np
+                    from inverse_results import InverseHistory
+                    history=InverseHistory(inverse_result)
+                    plots.profile.setCurrentIndex(1)
+                    profile=plots.profile.currentData()
+                    plotted=plots.stack.currentWidget().figure.axes[0].lines[-1].get_ydata()
+                    np.testing.assert_array_equal(plotted, history.flux[profile])
+                    assert f'Iteration {int(history.progress.loc[int(profile[5:]), "iteration"])}' in plots.metrics.text()
+                    plots.profile.setCurrentIndex(0)
+                plots.next.click()
+                assert plots.stack.currentIndex()==2
+                save('inverse-wells.png')
+                plots.next.click()
+                assert plots.stack.currentIndex()==3
+                if plots.profile.count() > 1:
+                    final=history.wells('final')
+                    first=final[final.kind=='temperature'].sort_values(['well', 'z'])
+                    well=first.iloc[0].well
+                    points=first[first.well==well]
+                    axis=plots.stack.currentWidget().figure.axes[0]
+                    initial_line=next(line for line in axis.lines if line.get_label()=='Initial q(t)')
+                    final_line=axis.lines[-2]
+                    np.testing.assert_allclose(final_line.get_xdata(), points.observed-points.calculated)
+                    assert plots.show_initial.text()=='Show initial residual'
+                    assert plots.show_initial.isVisible() and plots.show_initial.isChecked()
+                    initial=history.wells('initial')
+                    points=initial[(initial.kind=='temperature') & (initial.well==well)].sort_values('z')
+                    np.testing.assert_allclose(initial_line.get_xdata(), points.observed-points.calculated)
+                    assert initial_line.get_visible() and final_line.get_visible()
+                    assert axis.get_xlim()[0] <= min(initial_line.get_xdata())
+                    assert axis.get_xlim()[1] >= max(initial_line.get_xdata())
+                    comparison_limits=axis.get_xlim()
+                    save('inverse-residuals-comparison.png')
+                    plots.show_initial.click()
+                    assert not initial_line.get_visible() and final_line.get_visible()
+                    final_limits=axis.get_xlim()
+                    plots.show_initial.click()
+                    assert initial_line.get_visible() and axis.get_xlim()==comparison_limits
+                    plots.show_initial.click()
+                    assert not initial_line.get_visible() and axis.get_xlim()==final_limits
+                    assert plots.stack.currentWidget().figure.axes[0] is axis
+                    report['initial_residuals_toggle_checked']=True
+                save('inverse-residuals.png')
+                plots.next.click()
+                assert plots.stack.currentIndex()==4 and plots.show_initial.isHidden()
+                save('inverse-wells-ro.png')
+                if plots.profile.count() > 1:
+                    reflectance=history.wells('final')
+                    reflectance=reflectance[reflectance.kind=='reflectance'].sort_values(['well', 'z'])
+                    points=reflectance[reflectance.well==reflectance.iloc[0].well]
+                    axis=plots.stack.currentWidget().figure.axes[0]
+                    np.testing.assert_allclose(axis.lines[-2].get_xdata(), points.calculated)
+                plots.next.click()
+                assert plots.stack.currentIndex()==5 and not plots.next.isEnabled()
+                if plots.profile.count() > 1:
+                    axis=plots.stack.currentWidget().figure.axes[0]
+                    np.testing.assert_allclose(axis.lines[-2].get_xdata(), points.observed-points.calculated)
+                    assert plots.show_initial.isVisible() and not plots.show_initial.isChecked()
+                    plots.show_initial.click()
+                    initial=history.wells('initial')
+                    start=initial[(initial.kind=='reflectance') & (initial.well==points.iloc[0].well)].sort_values('z')
+                    np.testing.assert_allclose(axis.lines[-1].get_xdata(), start.observed-start.calculated)
+                    assert axis.lines[-1].get_visible()
+                    canvas=plots.stack.currentWidget()
+                    QtWidgets.QApplication.processEvents()
+                    geometry=canvas.geometry()
+                    position=axis.get_position().bounds
+                    ticks=axis.get_xticks()
+                    limits=axis.get_xlim()
+                    plots.profile.setCurrentIndex(1)
+                    QtWidgets.QApplication.processEvents()
+                    axis=canvas.figure.axes[0]
+                    assert canvas.geometry()==geometry and axis.get_position().bounds==position
+                    assert axis.get_xlim()==limits
+                    np.testing.assert_array_equal(axis.get_xticks(), ticks)
+                    plots.profile.setCurrentIndex(0)
+                    report['stable_plot_geometry_checked']=True
+                save('inverse-residuals-ro.png')
+                plots.previous.click()
+                assert plots.stack.currentIndex()==4 and plots.show_initial.isHidden()
+                window.showFullScreen()
+                QtWidgets.QApplication.processEvents()
+                assert window.isFullScreen() and window.mask().isEmpty() and window.stack.mask().isEmpty()
+                assert window.stack.currentWidget() is page[0] and plots.stack.currentIndex()==4
+                window.showNormal()
+                QtWidgets.QApplication.processEvents()
+                assert not window.isFullScreen() and window.stack.currentWidget() is page[0]
+                report['fullscreen_transition_checked']=True
+                report['inverse_graphs_checked']=True
+                page[0].views.setCurrentIndex(0)
                 window.title_bar.back.click();window.open_page('viewer');page[0]=window.pages['viewer']
                 assert window.title_bar.brand.text() == 'Visualization'
                 assert page[0].choice.count() == 2
-                page[0].choice.setCurrentIndex(page[0].choice.findData(str(forward_result)))
+                page[0].choice.setCurrentIndex(page[0].choice.findData(str(inverse_result)))
                 phase[0]='standalone'
             elif state=='standalone':
                 if page[0].viewer.task is not None:return
                 assert page[0].viewer.viewer is not None
                 save('visualize-data.png')
                 report['organizer_renderer_embedded']=True
+                assert page[0].views.isTabVisible(1)
+                page[0].views.setCurrentIndex(1)
+                phase[0]='standalone-graphs'
+            elif state=='standalone-graphs':
+                if page[0].history.loading:return
+                plots=page[0].history.plots
+                assert plots.stack.currentIndex()==1, plots.message.text()
+                canvas_geometry=plots.stack.currentWidget().geometry()
+                for index in range(2, 6):
+                    plots.next.click()
+                    assert plots.stack.currentIndex()==index
+                    QtWidgets.QApplication.processEvents()
+                    assert plots.stack.currentWidget().geometry()==canvas_geometry
+                assert not plots.next.isEnabled()
+                save('standalone-residuals-ro.png')
+                page[0].choice.setCurrentIndex(page[0].choice.findData(str(forward_result)))
+                assert page[0].views.currentIndex()==0 and not page[0].views.isTabVisible(1)
+                assert plots.stack.currentIndex()==0
+                page[0].choice.add_folder(inverse_result / 'final_solution')
+                assert page[0].views.isTabVisible(1)
+                page[0].views.setCurrentIndex(1)
+                phase[0]='standalone-child'
+            elif state=='standalone-child':
+                if page[0].history.loading:return
+                assert page[0].history.plots.stack.currentIndex()==1
+                report['standalone_inverse_graphs_checked']=True
                 report['tree_input_files_checked']=True
                 finish()
         except Exception as error:finish(error)

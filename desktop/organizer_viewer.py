@@ -11,8 +11,10 @@ from collections import OrderedDict
 
 import numpy as np
 from PyQt5 import QtWidgets, QtCore, QtGui
-import pyqtgraph as pg
 from pyqtgraph.functions import arrayToQPath
+
+from plot_theme import pg
+from viewer_data import property_value_columns
 
 
 # -----------------------------------------------------------------------
@@ -51,25 +53,13 @@ def get_app_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
-_REQUIRED_COLUMNS = {
-    'X', 'Time_Ma', 'Z_Top [m]', 'Z_Bot [m]', 'Z_Aver [m]',
-}
-
-
-def _sheet_matches_schema(df):
-    """Проверяет, что лист xlsx имеет структуру данных свойства слоя."""
-    cols = set(df.columns)
-    if not _REQUIRED_COLUMNS.issubset(cols):
-        return False
-    has_top = any(c.startswith('Top') and '[' in c for c in df.columns)
-    has_bot = any(c.startswith('Bot') and '[' in c for c in df.columns)
-    has_aver = any(c.startswith('Aver') and '[' in c for c in df.columns)
-    return has_top and has_bot and has_aver
-
-
 def layer_sort_key(name):
     parts = name.replace('Layer_', '').split('_')
-    return tuple(int(p) for p in parts)
+    try:
+        return tuple(int(p) for p in parts)
+    except ValueError:
+        # Stable sorting keeps the workbook order for named layers.
+        return ()
 
 
 # -----------------------------------------------------------------------
@@ -132,7 +122,7 @@ class FrameView:
 
 class PropData:
     """All layers of one property packed into flat float64 arrays sorted by
-    (time step, layer), so that any frame is a contiguous slice."""
+    (time step, layer, X), so that any frame is a contiguous slice."""
 
     def __init__(self, layers):
         names = list(layers.keys())
@@ -143,8 +133,14 @@ class PropData:
 
         chunks = []
         lens = []
+        previous_columns = None
         for n in self.names:
-            a = layers[n].iloc[:, [0, 1, 2, 3, 5, 6, 7]].to_numpy(
+            table = layers[n]
+            if not table.columns.equals(previous_columns):
+                fields = ('X', 'Time_Ma', 'Z_Top [m]', 'Z_Bot [m]', *property_value_columns(table.columns))
+                positions = [table.columns.get_loc(field) for field in fields]
+                previous_columns = table.columns
+            a = table.iloc[:, positions].to_numpy(
                 dtype=np.float64, na_value=np.nan)
             chunks.append(a)
             lens.append(a.shape[0])
@@ -185,14 +181,6 @@ class PropData:
         frame = frame[order]
         R = allv.shape[0]
 
-        col = np.ascontiguousarray
-        self.x = col(allv[:, 0])
-        self.zt = col(allv[:, 2])
-        self.zb = col(allv[:, 3])
-        self.vt = col(allv[:, 4])
-        self.vb = col(allv[:, 5])
-        self.va = col(allv[:, 6])
-
         chg = np.flatnonzero((frame[1:] != frame[:-1])
                              | (lay[1:] != lay[:-1])) + 1
         self.seg_start = np.concatenate(([0], chg)).astype(np.int64)
@@ -204,6 +192,17 @@ class PropData:
         # pair_ok[i]: rows i and i+1 belong to the same layer and time step
         self.pair_ok = np.ones(max(R - 1, 0), dtype=bool)
         self.pair_ok[self.seg_end[:-1] - 1] = False
+        if np.any(self.pair_ok & (allv[1:, 0] < allv[:-1, 0])):
+            order = np.lexsort((allv[:, 0], lay, frame))
+            allv = allv[order]
+
+        col = np.ascontiguousarray
+        self.x = col(allv[:, 0])
+        self.zt = col(allv[:, 2])
+        self.zb = col(allv[:, 3])
+        self.vt = col(allv[:, 4])
+        self.vb = col(allv[:, 5])
+        self.va = col(allv[:, 6])
 
         z_min = min(np.nanmin(self.zt), np.nanmin(self.zb))
         z_max = max(np.nanmax(self.zt), np.nanmax(self.zb))
@@ -903,6 +902,9 @@ class BasinViewer(QtWidgets.QWidget):
         if self.current_times:
             t = self.current_times[self.time_index]
             self.time_label.setText(f'{t:g} Ma')
+        else:
+            self.time_label.setText('—')
+        self.btn_burial.setEnabled(bool(self.current_times))
 
     def _compute_fixed_ranges(self, prop_name):
         """Глобальные диапазоны глубин и значений по ВСЕМ временным шагам."""
@@ -1118,6 +1120,18 @@ class BasinViewer(QtWidgets.QWidget):
     def _draw(self):
 
         if not self.current_times:
+            self._requested = None
+            self._frame = None
+            self._current_unit = ''
+            self._remove_shown()
+            self._update_profile()
+            self.profile_widget.setLabel('bottom', 'Value')
+            self._prof_unit = None
+            self.colorbar.set_range(0, 1, '', None)
+            self._set_info('')
+            self._loading_overlay.setGeometry(self.plot_widget.viewport().rect())
+            self._loading_overlay.setText('Нет данных для выбранного свойства.')
+            self._loading_overlay.show()
             return
 
         prop = self.properties[self.prop_combo.currentIndex()]

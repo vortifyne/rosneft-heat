@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from openpyxl import Workbook
 import pandas as pd
 
 from basin_data import _layer_sort_key
@@ -23,25 +24,29 @@ def export_solution(geometry, forward: Path, directory: Path, flux: Path | None)
         outputs.append(("Heat_Flow_Basal.xlsx", "flux", "mW/m^2"))
     directory.mkdir(parents=True, exist_ok=True)
     for filename, quantity, unit in outputs:
-        with pd.ExcelWriter(directory / filename, engine="openpyxl") as writer:
-            for name, source in geometry.items():
-                frame = source.iloc[:, :5].copy()
-                if quantity == "flux":
-                    q = np.interp(frame.iloc[:, 1], parameters.age_ma, parameters.basal_heat_flux_mw_m2)
-                    values = np.column_stack((q, q, q))
-                else:
-                    index = pd.MultiIndex.from_arrays(
-                        [frame.iloc[:, 1], np.full(len(frame), layer_ids[name]), frame.iloc[:, 0]])
-                    columns = [f"{quantity}_{part}" for part in ("top", "bottom", "average")]
-                    values = fields.loc[index, columns].to_numpy()
-                frame[[f"{part} [{unit}]" for part in ("Top", "Bot", "Aver")]] = values
-                frame.to_excel(writer, sheet_name=name, index=False)
+        workbook = Workbook(write_only=True)
+        for name, source in geometry.items():
+            frame = source.iloc[:, :5]
+            if quantity == "flux":
+                q = np.interp(frame.iloc[:, 1], parameters.age_ma, parameters.basal_heat_flux_mw_m2)
+                values = np.column_stack((q, q, q))
+            else:
+                index = pd.MultiIndex.from_arrays(
+                    [frame.iloc[:, 1], np.full(len(frame), layer_ids[name]), frame.iloc[:, 0]])
+                columns = [f"{quantity}_{part}" for part in ("top", "bottom", "average")]
+                values = fields.loc[index, columns].to_numpy()
+            sheet = workbook.create_sheet(name)
+            sheet.append([*frame.columns, *(f"{part} [{unit}]" for part in ("Top", "Bot", "Aver"))])
+            for coordinates, calculated in zip(frame.itertuples(index=False, name=None), values, strict=True):
+                sheet.append((*coordinates, *calculated))
+        workbook.save(directory / filename)
         print(directory / filename)
 
 
 def export_results(data_dir: Path, directory: Path, inverse: bool = False, *,
-                   organized: bool = False) -> None:
-    geometry = pd.read_excel(data_dir / "Depth.xlsx", sheet_name=None)
+                   organized: bool = False, read_layers=None) -> None:
+    path = data_dir / "Depth.xlsx"
+    geometry = read_layers(path) if read_layers else pd.read_excel(path, sheet_name=None)
     internal = directory / "internal" if organized else directory
     if inverse:
         if organized:
