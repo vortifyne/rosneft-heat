@@ -10,10 +10,8 @@ double waples_heat_capacity(double T, double c20) {
 }
 
 double sekiguchi_conductivity(double T, double lambda20) {
-    // Sekiguchi (1984), Eq. (8), referenced to the input conductivity at 20 °C.
-    constexpr double T_m = 1473.0;
-    constexpr double lambda_m = 4.4 * 0.419; // mcal/(cm·s·°C) to W/(m·K).
-    return lambda_m + (lambda20 - lambda_m) * (1.0 / T - 1.0 / T_m) / (1.0 / 293.15 - 1.0 / T_m);
+    // Sekiguchi (1984), Eq. (8), with the organizer's coefficients for 20 °C inputs.
+    return 1.84 + 358.0 * (1.0227 * lambda20 - 1.882) * (1.0 / T - 0.00068);
 }
 
 ThermalProperties thermal_properties(double T, double phi, const LithotypeProperties& lithotype,

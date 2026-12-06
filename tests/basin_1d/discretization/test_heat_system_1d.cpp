@@ -6,13 +6,14 @@
 #include <gtest/gtest.h>
 
 TEST(HeatSystem1D, SolvesSteadyAndBdf1BalancesOnUnequalIntervals) {
-    constexpr double k = 4.4 * 0.419; // Fixed point of the conductivity correction.
+    constexpr double k = 1.84;
+    constexpr double k20 = 1.882 / 1.0227; // Gives constant conductivity k at any temperature.
     constexpr double surface = 290.;
-    const LithotypeProperties solid{1, 1., k, 1., 0.};
+    const LithotypeProperties solid{1, 1., k20, 1., 0.};
     const std::array faces{0., 1., 3.};
     const std::array phi{1., 1.};
     const std::array materials{&solid, &solid};
-    HeatSystem1D system(faces, phi, materials, {k, 1., 1.}, surface, k);
+    HeatSystem1D system(faces, phi, materials, {k20, 1., 1.}, surface, k);
     NonlinearSolver solver({.method = LinearMethod::tdma});
 
     const Eigen::VectorXd initial = Eigen::VectorXd::Constant(2, surface);
