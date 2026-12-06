@@ -23,5 +23,4 @@ struct ColEpochGrid {
 [[nodiscard]] ColEpochGrid make_col_epoch_grid(const BasinGeometry& first,
                                                const BasinGeometry& second, double dx, double dz,
                                                double dz_min,
-                                               std::optional<double> axis_rdp_tol = std::nullopt,
                                                std::span<const double> required_x = {});

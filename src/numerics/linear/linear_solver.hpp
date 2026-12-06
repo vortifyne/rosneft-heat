@@ -1,16 +1,14 @@
 #pragma once
 
-#include "numerics/algebra/sparse_matrix.hpp"
-#include "numerics/algebra/vector.hpp"
+#include "numerics/algebra/matrix.hpp"
 #include "numerics/timing.hpp"
 
 struct LinearSolveRequest {
     double rtol = 1.0e-8;
     double atol = 1.0e-50;
     int maxiter = 1000;
-    // The caller marks boundaries; the solver does not compare matrix patterns.
-    bool new_pattern = true;
-    bool new_solve = true;
+    int restart = 60; // FGMRES.
+    bool update_preconditioner = true; // FGMRES can reuse factors from a preceding solve.
 };
 
 enum class LinearSolveStatus {
@@ -25,57 +23,35 @@ enum class LinearSolveStatus {
 struct [[nodiscard]] LinearSolveResult {
     LinearSolveStatus status;
     int iterations;
-    // Original residual for UMFPACK; left-preconditioned residual for PETSc Krylov solvers.
+    // Norm of the residual in the original system.
     double r_norm;
     LinearTimings timings{};
 };
 
-enum class LinearSolverType {
-    direct,
-    iterative,
+enum class PreconditionerType {
+    ilu,
+    gamg
 };
 
 enum class LinearMethod {
     lu,
-    gmres,
-    bicgstab
+    tdma,
+    fgmres
 };
-enum class Preconditioner {
-    ilu,
-    ilu2,
-    gamg,
-    boomeramg
-};
-
 struct LinearSolverOptions {
     LinearMethod method = LinearMethod::lu;
-    Preconditioner preconditioner = Preconditioner::ilu;
-
-    bool operator==(const LinearSolverOptions&) const = default;
+    int ilu_level = 0;
+    PreconditionerType preconditioner = PreconditionerType::ilu;
 };
 
 class LinearSolver {
 public:
     virtual ~LinearSolver() = default;
 
-    LinearSolverType type() const noexcept {
-        return type_;
+    virtual Matrix make_matrix() const {
+        return CsrMatrix{};
     }
 
-    virtual SparseStorageOrder required_storage_order() const noexcept = 0;
-
-    // Affects iterative preconditioners; direct solvers ignore this setting.
-    virtual void set_preconditioner_reuse(bool) noexcept {}
-
-    // Discard cached numerical data without replacing the solver or its settings.
-    virtual void reset() noexcept {}
-
-    virtual LinearSolveResult solve(const SparseMatrix& A, const Vector& b, Vector& x,
+    virtual LinearSolveResult solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                     const LinearSolveRequest& request) = 0;
-
-protected:
-    explicit LinearSolver(LinearSolverType type) noexcept : type_(type) {}
-
-private:
-    LinearSolverType type_;
 };

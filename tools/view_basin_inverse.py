@@ -70,7 +70,7 @@ def plot_progress(data: pd.DataFrame):
                      color="0.65", label="Evaluated objective")
     axes[0].semilogy(data.evaluation, np.minimum.accumulate(data.objective),
                      ".-", markersize=3, color="tab:blue", label="Minimum evaluated")
-    axes[0].set_ylabel("Sum of squared residuals")
+    axes[0].set_ylabel("Objective")
     axes[0].legend()
     axes[1].plot(data.evaluation, data.max_normalized_residual, ".-", markersize=3, color="tab:blue")
     axes[1].axhline(1.0, color="tab:green", linestyle="--", label="Within measurement errors")
@@ -86,9 +86,18 @@ def main() -> None:
     parser.add_argument("directory", type=Path, help="Inverse calculation output directory")
     parser.add_argument("--save", type=Path, help="Save PNG figures here instead of opening windows")
     arguments = parser.parse_args()
-    figures = {"heat_flux": plot_flux(arguments.directory)}
-    figures.update(plot_wells(pd.read_csv(arguments.directory / "observations.csv")))
-    figures["convergence"] = plot_progress(pd.read_csv(arguments.directory / "progress.csv"))
+    directory = arguments.directory
+    if (directory / "internal").is_dir():
+        directory = directory / "internal"
+    final_wells = directory / "observations.csv"
+    if final_wells.is_file():
+        wells = pd.read_csv(final_wells)
+    else:
+        history = pd.read_csv(directory / "well_history.csv")
+        wells = history[history.profile == "final"]
+    figures = {"heat_flux": plot_flux(directory)}
+    figures.update(plot_wells(wells))
+    figures["convergence"] = plot_progress(pd.read_csv(directory / "progress.csv"))
     if arguments.save:
         arguments.save.mkdir(parents=True, exist_ok=True)
         for name, figure in figures.items():

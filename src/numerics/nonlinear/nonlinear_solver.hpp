@@ -1,7 +1,6 @@
 #pragma once
 
 #include "numerics/linear/linear_solver.hpp"
-#include "numerics/nonlinear/nonlinear_method.hpp"
 #include "numerics/nonlinear/nonlinear_system.hpp"
 #include "numerics/timing.hpp"
 
@@ -9,10 +8,10 @@
 #include <optional>
 
 struct NonlinearSolveRequest {
-    NonlinearMethod method = NonlinearMethod::picard;
     double rtol = 1.0e-8;
     double atol = 1.0e-8;
     int maxiter = 200;
+    bool reuse_preconditioner = false;
 };
 
 enum class NonlinearSolveStatus {
@@ -39,33 +38,12 @@ struct [[nodiscard]] NonlinearSolveResult {
 
 class NonlinearSolver {
 public:
-    NonlinearSolver();
+    explicit NonlinearSolver(LinearSolverOptions options);
 
-    void set_linear_solver(LinearSolverOptions options);
-
-    LinearSolver& linear_solver() noexcept {
-        return *linear_solver_;
-    }
-
-    const LinearSolver& linear_solver() const noexcept {
-        return *linear_solver_;
-    }
-
-    const LinearSolverOptions& linear_options() const noexcept {
-        return linear_options_;
-    }
-
-    LinearSolverType linear_solver_type() const noexcept {
-        return linear_solver_->type();
-    }
-
-    NonlinearSolveResult solve(const NonlinearSystem& system, Vector& x,
+    NonlinearSolveResult solve(const NonlinearSystem& system, Eigen::VectorXd& x,
                                const NonlinearSolveRequest& request,
                                const LinearSolveRequest& linear_request);
 
 private:
-    static std::unique_ptr<LinearSolver> make_linear_solver(LinearSolverOptions options);
-
-    LinearSolverOptions linear_options_{};
     std::unique_ptr<LinearSolver> linear_solver_;
 };

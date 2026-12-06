@@ -4,12 +4,14 @@
 
 class UmfpackLinearSolver final : public LinearSolver {
 public:
-    UmfpackLinearSolver() noexcept : LinearSolver(LinearSolverType::direct) {}
-
-    SparseStorageOrder required_storage_order() const noexcept override {
-        return SparseStorageOrder::csc;
+    Matrix make_matrix() const override {
+        return CscMatrix{};
     }
 
-    LinearSolveResult solve(const SparseMatrix& A, const Vector& b, Vector& x,
+    // Factor A once and replace each right-hand side with its solution.
+    [[nodiscard]] static Eigen::MatrixXd solve_columns(const CscMatrix& A, Eigen::MatrixXd rhs,
+                                                       LinearTimings* timings = nullptr);
+
+    LinearSolveResult solve(const Matrix& A, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                             const LinearSolveRequest& request) override;
 };

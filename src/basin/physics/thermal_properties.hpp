@@ -11,10 +11,12 @@ struct LithotypeProperties {
 };
 
 struct FluidProperties {
-    double lambda; // Thermal conductivity [W/(m*K)].
+    double lambda; // Fluid conductivity at 20 C [W/(m*K)].
     double rho;    // Density [kg/m^3].
     double c;      // Specific heat [J/(kg*K)].
 };
+
+inline constexpr FluidProperties kBasinFluid{.lambda = 0.7, .rho = 1040.0, .c = 4184.0};
 
 struct ThermalProperties {
     double lambda; // Thermal conductivity [W/(m*K)].

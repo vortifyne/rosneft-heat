@@ -1,6 +1,7 @@
 #include "basin/mesh/col_grid.hpp"
 
 #include "basin/geometry/basin_geometry.hpp"
+#include "basin/mesh/vertical_grid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -50,41 +51,40 @@ void rebuild_col_faces(ColGrid& result) {
     result.basal_vertical_faces.clear();
     result.top_cells.resize(result.columns.size());
     result.bottom_cells.resize(result.columns.size());
+    result.maturity_node_count = 0;
     for (ColCell& cell : result.cells) {
         cell.upward.reset();
         cell.downward.reset();
     }
     for (std::size_t column = 0; column < result.columns.size(); ++column) {
-        auto& column_cells = result.columns[column];
+        const auto& column_cells = result.columns[column];
         const double right = result.x[column + 1];
         if (column_cells.empty()) {
             throw std::runtime_error("Nonmatching column contains no material");
         }
-        std::sort(column_cells.begin(), column_cells.end(), [&result](const auto a, const auto b) {
-            if (result.cells[a].z_top != result.cells[b].z_top) {
-                return result.cells[a].z_top < result.cells[b].z_top;
-            }
-            return result.cells[a].z_bottom < result.cells[b].z_bottom;
-        });
         const double scale = std::max(1.0, result.cells[column_cells.back()].z_bottom -
                                                result.cells[column_cells.front()].z_top);
         const double tolerance = 1.0e-10 * scale;
+        result.cells[column_cells.front()].maturity_top = result.maturity_node_count;
         for (std::size_t row = 1; row < column_cells.size(); ++row) {
             ColCell& upper = result.cells[column_cells[row - 1]];
             ColCell& lower = result.cells[column_cells[row]];
-            if (std::abs(upper.z_bottom - lower.z_top) > tolerance) {
-                throw std::runtime_error("Nonmatching column has a vertical gap or overlap");
+            if (lower.z_top < upper.z_top || std::abs(upper.z_bottom - lower.z_top) > tolerance) {
+                throw std::runtime_error("Column cells must be ordered and joined vertically");
             }
             const double interface = 0.5 * (upper.z_bottom + lower.z_top);
             upper.z_bottom = interface;
             lower.z_top = interface;
             upper.downward = lower.index;
             lower.upward = upper.index;
+            // A contact shares temperature, but each layer retains its own maturity history.
+            lower.maturity_top = upper.maturity_top + (upper.layer_id == lower.layer_id ? 1 : 2);
             result.horizontal_faces.push_back(
                 {upper.index, lower.index, interface, right - result.x[column]});
         }
         result.top_cells[column] = column_cells.front();
         result.bottom_cells[column] = column_cells.back();
+        result.maturity_node_count = result.cells[column_cells.back()].maturity_top + 2;
     }
     for (std::size_t interface = 1; interface < result.columns.size(); ++interface) {
         const auto& left_cells = result.columns[interface - 1];
@@ -156,52 +156,25 @@ void rebuild_col_faces(ColGrid& result) {
 
 void basin_detail::append_column_cells(ColGrid& grid, std::size_t column,
                                        std::span<const int> layer_ids,
-                                       std::span<const double> boundaries,
-                                       std::span<const std::size_t> rows, double dz_min) {
-    std::vector<double> thickness(rows.size(), 0.0);
-    double required = 0.0, available = 0.0;
-    for (std::size_t layer = 0; layer < rows.size(); ++layer) {
-        if (rows[layer] == 0)
-            continue;
-        thickness[layer] = std::max(0.0, boundaries[layer + 1] - boundaries[layer]);
-        const double floor = static_cast<double>(rows[layer]) * dz_min;
-        required += std::max(0.0, floor - thickness[layer]);
-        available += std::max(0.0, thickness[layer] - floor);
-    }
-    if (required > available + 1.0e-9)
-        throw std::runtime_error("Minimum cell height exceeds column height");
-    if (required > 0.0) {
-        for (std::size_t layer = 0; layer < rows.size(); ++layer) {
-            if (rows[layer] == 0)
-                continue;
-            const double floor = static_cast<double>(rows[layer]) * dz_min;
-            if (thickness[layer] < floor)
-                thickness[layer] = floor;
-            else if (available > 0.0)
-                thickness[layer] -= required * (thickness[layer] - floor) / available;
-        }
-    }
-    double cursor = boundaries.front();
+                                       std::span<const double> faces,
+                                       std::span<const std::size_t> rows) {
+    std::size_t face = 0;
     for (std::size_t layer = 0; layer < rows.size(); ++layer) {
         const std::size_t count = rows[layer];
         for (std::size_t row = 0; row < count; ++row) {
-            const double top =
-                cursor + thickness[layer] * static_cast<double>(row) / static_cast<double>(count);
-            const double bottom = cursor + thickness[layer] * static_cast<double>(row + 1) /
-                                               static_cast<double>(count);
             const std::size_t index = grid.cells.size();
             grid.cells.push_back({.index = index,
                                   .column = column,
                                   .layer_id = layer_ids[layer],
                                   .x_left = grid.x[column],
                                   .x_right = grid.x[column + 1],
-                                  .z_top = top,
-                                  .z_bottom = bottom,
+                                  .z_top = faces[face],
+                                  .z_bottom = faces[face + 1],
                                   .upward = std::nullopt,
                                   .downward = std::nullopt});
             grid.columns[column].push_back(index);
+            ++face;
         }
-        cursor += thickness[layer];
     }
 }
 
@@ -233,7 +206,8 @@ ColGrid make_col_grid(const BasinGeometry& geometry, std::vector<double> x, doub
                 rows[layer] =
                     std::max<std::size_t>(1, static_cast<std::size_t>(std::ceil(thickness / dz)));
         }
-        basin_detail::append_column_cells(result, column, layer_ids, boundaries, rows, 0.0);
+        basin_detail::append_column_cells(result, column, layer_ids,
+                                          vertical_faces(boundaries, rows, 0.0), rows);
         if (result.columns[column].empty())
             throw std::runtime_error("Nonmatching column contains no material");
     }

@@ -21,4 +21,4 @@ jobs:
         run: make docker-release
 
       - name: Build and test inside Docker
-        run: make docker-test MODEL=ON
+        run: make docker-test

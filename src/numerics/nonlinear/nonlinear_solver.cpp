@@ -1,6 +1,7 @@
 #include "numerics/nonlinear/nonlinear_solver.hpp"
 
-#include "numerics/linear/petsc_krylov_linear_solver.hpp"
+#include "numerics/linear/fgmres.hpp"
+#include "numerics/linear/tdma_linear_solver.hpp"
 #include "numerics/linear/umfpack_linear_solver.hpp"
 
 #include <cmath>
@@ -8,17 +9,26 @@
 #include <stdexcept>
 #include <utility>
 
-NonlinearSolver::NonlinearSolver() : linear_solver_(make_linear_solver(linear_options_)) {}
+namespace {
 
-void NonlinearSolver::set_linear_solver(LinearSolverOptions options) {
-    if (options == linear_options_)
-        return;
-    auto linear_solver = make_linear_solver(options);
-    linear_solver_ = std::move(linear_solver);
-    linear_options_ = options;
+std::unique_ptr<LinearSolver> make_linear_solver(LinearSolverOptions options) {
+    switch (options.method) {
+    case LinearMethod::fgmres:
+        return std::make_unique<FGMRES>(options.preconditioner, options.ilu_level);
+    case LinearMethod::tdma:
+        return std::make_unique<TdmaLinearSolver>();
+    case LinearMethod::lu:
+        return std::make_unique<UmfpackLinearSolver>();
+    }
+    throw std::invalid_argument("Unknown linear method");
 }
 
-NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vector& x,
+} // namespace
+
+NonlinearSolver::NonlinearSolver(LinearSolverOptions options)
+    : linear_solver_(make_linear_solver(options)) {}
+
+NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Eigen::VectorXd& x,
                                             const NonlinearSolveRequest& request,
                                             const LinearSolveRequest& linear_request) {
     const auto solve_start = Clock::now();
@@ -38,12 +48,12 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vecto
                                     .last_linear_status = last_linear_status,
                                     .timings = timings};
     };
-    Vector r;
+    Eigen::VectorXd r;
     auto start = Clock::now();
     system.assemble_residual(x, r);
     timings.assembly.residual_s += elapsed_seconds(start);
 
-    if (!r.all_finite()) {
+    if (!r.allFinite()) {
         return finish(NonlinearSolveStatus::nonfinite_residual, 0,
                       std::numeric_limits<double>::infinity());
     }
@@ -53,21 +63,21 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vecto
         return finish(NonlinearSolveStatus::converged_residual_absolute, 0, r0_norm);
     }
 
-    SparseMatrix A(x.size(), x.size(), linear_solver_->required_storage_order());
-    Vector b(x.size());
-    Vector dx(x.size());
-    auto linear_step = linear_request;
-    const bool fixed_pattern = system.has_fixed_matrix_pattern();
+    Matrix A = linear_solver_->make_matrix();
+    Eigen::VectorXd b(x.size());
+    Eigen::VectorXd dx(x.size());
+    auto linear = linear_request;
     for (int iteration = 0; iteration < request.maxiter; ++iteration) {
         start = Clock::now();
-        system.assemble_matrix(request.method, x, A);
+        system.assemble_matrix(x, A);
         timings.assembly.matrix_s += elapsed_seconds(start);
 
-        b.native() = -r.native();
-        linear_step.new_pattern = iteration == 0 || !fixed_pattern;
-        linear_step.new_solve = iteration == 0;
+        b = -r;
+        dx.setZero();
+        linear.update_preconditioner =
+            !request.reuse_preconditioner || timings.linear.pc_updates == 0;
         start = Clock::now();
-        const LinearSolveResult linear_result = linear_solver_->solve(A, b, dx, linear_step);
+        const LinearSolveResult linear_result = linear_solver_->solve(A, b, dx, linear);
         timings.linear_s += elapsed_seconds(start);
         timings.linear += linear_result.timings;
         linear_iterations += linear_result.iterations;
@@ -77,13 +87,13 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vecto
             return finish(NonlinearSolveStatus::linear_solve_failed, iteration, r.norm());
         }
 
-        Vector x_new = x + dx;
-        Vector r_new;
+        Eigen::VectorXd x_new = x + dx;
+        Eigen::VectorXd r_new;
         start = Clock::now();
         system.assemble_residual(x_new, r_new);
         timings.assembly.residual_s += elapsed_seconds(start);
 
-        if (!r_new.all_finite()) {
+        if (!r_new.allFinite()) {
             return finish(NonlinearSolveStatus::nonfinite_residual, iteration + 1,
                           std::numeric_limits<double>::infinity());
         }
@@ -104,15 +114,4 @@ NonlinearSolveResult NonlinearSolver::solve(const NonlinearSystem& system, Vecto
     }
 
     return finish(NonlinearSolveStatus::maxiter, request.maxiter, r.norm());
-}
-
-std::unique_ptr<LinearSolver> NonlinearSolver::make_linear_solver(LinearSolverOptions options) {
-    switch (options.method) {
-    case LinearMethod::lu:
-        return std::make_unique<UmfpackLinearSolver>();
-    case LinearMethod::gmres:
-    case LinearMethod::bicgstab:
-        return std::make_unique<PetscKrylovLinearSolver>(options.method, options.preconditioner);
-    }
-    throw std::invalid_argument("Unknown linear method");
 }

@@ -1,0 +1,135 @@
+\section{Графический пользовательский интерфейс}
+\label{sec:gui}
+
+\subsection{Окна приложения}
+
+Главное меню Basin Solver содержит три пункта (рис.~\ref{fig:05-home}). \enquote{Forward solver} рассчитывает температуру и отражательную способность витринита для заданного теплового потока. \enquote{Inverse solver} подбирает историю потока по измерениям в скважинах. \enquote{Visualization} открывает книги Excel для просмотра. Кнопка \enquote{Main menu} в левом верхнем углу рабочего окна возвращает к выбору задачи.
+
+\reportfigure{nikita/home.png}{Главное меню Basin Solver}{fig:05-home}
+
+Страницы прямой и обратной задач устроены одинаково. Слева в \enquote{Tree} расположены добавленные наборы данных. В центре вкладка \enquote{main} содержит настройки и кнопки запуска. Вкладка \enquote{visualize} открывает входные данные и результаты. Внизу \enquote{LOG} показывает сообщения о ходе работы. Ширину дерева и высоту журнала можно менять, перетаскивая разделители.
+
+Списки \enquote{Input data} и \enquote{Viewing} отвечают за разные действия. В \enquote{Input data} выбирают данные для следующего запуска. В \enquote{Viewing} выбирают, что открыть на графике. Состояние одного списка не меняет назначение другого. Например, можно сравнивать старый результат на вкладке \enquote{visualize}, пока на вкладке \enquote{main} выбран набор для нового запуска.
+
+\FloatBarrier
+\subsection{Пользовательские сценарии}
+
+\subsubsection{Прямая задача}
+
+В этом примере используется папка \texttt{data1}. Задача состоит в том, чтобы рассчитать поле температуры и открыть вертикальный профиль при современном возрасте.
+
+\begin{enumerate}
+
+    \item Откройте \enquote{Forward solver}. Нажмите \enquote{Pick a folder with data} и выберите папку \texttt{data1}. В \enquote{Tree} появится строка \texttt{data1}. Нажмите на неё, чтобы увидеть книги, среди которых \texttt{Depth.xlsx} и \texttt{Heat\_Flow\_Basal.xlsx}. Проверьте, что в \enquote{Input data} указан \texttt{data1}. На рис.~\ref{fig:05-forward-window} выбранный набор раскрыт.
+
+\reportfigure{nikita/forward-window.png}{Выбор набора данных и настройка прямой задачи}{fig:05-forward-window}
+
+    \item Проверьте значения на вкладке \enquote{main}. Для примера задайте \texttt{dx} = 400~м и \texttt{dt-ma} = 5~млн лет. Параметр \texttt{dx} задаёт целевой горизонтальный шаг сетки, а \texttt{dt-ma} ограничивает шаг по времени. В списке \enquote{snapshots} выберите \enquote{final}, чтобы сохранить только конечный снимок расчетной сетки. Книги результата по-прежнему содержат поля для исходных геологических конфигураций.
+
+    \item Введите \texttt{demo-forward} в \enquote{Result name suffix} и нажмите \enquote{Start}. До завершения запуска редактирование настроек недоступно. Чтобы определить текущий этап, найдите последнюю строку \enquote{STAGE:} в \enquote{LOG}. После прямого расчета приложение экспортирует книги Excel и проверяет записанные значения.
+
+    \item Дождитесь строки \enquote{SUCCESS: Calculation completed}. Строка \enquote{Result:} содержит фактический путь к папке запуска. При обычном расположении данных и доступе на запись для имени \texttt{demo-forward} результат находится в \path{results/data1/data1_run-demo-forward/}. В папке находятся \texttt{Temperature.xlsx} и \texttt{Sweeney\_\allowbreak{}Burnham\_\allowbreak{}1990\_\allowbreak{}EASY\_\allowbreak{}Ro.xlsx}.
+
+    \item Откройте \enquote{visualize}. В \enquote{Viewing} выберите результат по имени запуска. Запись \enquote{Input preview · \texttt{data1}} открывает исходные книги. Чтобы посмотреть вычисленное поле, выберите \enquote{Temperature} в списке \enquote{Свойство}.
+
+    \item Стрелкой вправо перейдите к отметке \enquote{0 Ma}. Это современная конфигурация в примере. Передвиньте красную линию на выбранную координату X. На рис.~\ref{fig:05-forward-field} слева показано поле температуры, а справа виден профиль по глубине вдоль линии. Цвет слева читают по шкале, значение на правом графике читают по горизонтальной оси.
+
+\reportfigure{nikita/forward-field.png}{Рассчитанное поле температуры и вертикальный профиль}{fig:05-forward-field}
+
+    \item Сравните \enquote{Aver} и \enquote{Top\ensuremath{\rightarrow}Bot} в списке \enquote{Профиль}. Первый режим показывает среднее значение в каждом пласте. Второй показывает изменение от верхней границы пласта к нижней. Нажмите \enquote{Burial Plot}, чтобы проследить изменение того же свойства на выбранной координате X по геологическим возрастам.
+
+    \item Нажмите \enquote{Performance}, если нужно выяснить, сколько длились вычисления и экспорт. Отчёт относится к выбранному результату. Длительность вычислений находится в строке \enquote{Run solver}, а время записи Excel в строке \enquote{Export Excel results}.
+
+\end{enumerate}
+
+\FloatBarrier
+\subsubsection{Обратная задача}
+
+В этом примере используется папка \texttt{inverse} с измерениями в скважинах. Цель состоит в том, чтобы получить итоговую историю потока и сравнить начальный и итоговый прогнозы.
+
+\begin{enumerate}
+
+    \item Вернитесь в \enquote{Main menu} и откройте \enquote{Inverse solver}. Через \enquote{Pick a folder with data} добавьте папку \texttt{inverse}. Проверьте выбор в \enquote{Input data}. В \enquote{Tree} у этого набора видны книги \texttt{TemperatureWellData.xlsx} и \texttt{VitriniteWellData.xlsx} с измерениями температуры и отражательной способности. На рис.~\ref{fig:05-inverse-window} показаны настройки перед запуском.
+
+\reportfigure{nikita/inverse-window.png}{Входной набор и настройки обратной задачи}{fig:05-inverse-window}
+
+    \item Для демонстрации оставьте \enquote{Linear} в поле \enquote{\texttt{flux-start}}, \enquote{gauss-newton} в поле \enquote{method} и границы потока 50 и 100~мВт/м\textsuperscript{2}. При пустых полях \enquote{\texttt{flux-init-aver}} и \enquote{\texttt{flux-init-diff}} приложение берёт середину диапазона и перепад, равный 40~\% его ширины. В данном примере начальный поток меняется от 85 до 65~мВт/м\textsuperscript{2}.
+
+    \item Чтобы воспроизвести короткий проверочный запуск, задайте \texttt{dx} = 1000~м, \texttt{dz} = 150~м, \texttt{dt-ma} = 10~млн лет, \texttt{optim-maxiter} = 1 и \texttt{optim-maxfev} = 10. Установите \enquote{snapshots} в \enquote{final}. Это параметры демонстрации. Одна итерация позволяет увидеть работу интерфейса и выходные файлы. При рабочем расчёте проверяйте причину остановки и величины невязок.
+
+    \item Введите \texttt{demo-inverse} в \enquote{Result name suffix} и нажмите \enquote{Start}. Следите за строками \enquote{Iteration} и \enquote{forward} в \enquote{LOG}. Первая нумерует шаги оптимизатора, вторая --- выполненные прямые расчёты. После завершения выберите запуск в \enquote{Viewing}. Если журнал сообщает о достигнутом лимите, результат можно открыть и сравнить с измерениями.
+
+    \item Откройте \enquote{Organizers’ visualizer}. Выберите \enquote{Initial solution}, чтобы увидеть поле при начальном потоке. Затем выберите \enquote{Final solution} и оставьте то же свойство, возраст и координату X. Сопоставьте значения на профилях и деления шкал. На рис.~\ref{fig:05-inverse-final-field} показано итоговое температурное поле при \enquote{0 Ma}.
+
+\reportfigure{nikita/inverse-final-field.png}{Итоговое поле обратной задачи на вкладке visualize}{fig:05-inverse-final-field}
+
+    \item Откройте \enquote{Additional graphs}. В списке \enquote{Final result} показан итог подбора. При выборе \enquote{Evaluation N} можно посмотреть отдельное вычисление. Стрелка вправо переводит к следующему из пяти графиков. Стрелка влево возвращает к предыдущему.
+
+На первом графике \enquote{Basal heat flux} синяя линия показывает начальный поток, красная --- итоговый, а точки обозначают узлы (рис.~\ref{fig:05-inverse-flux}). Сравните, например, значения при 200~млн лет. В демонстрации начальный поток около 85~мВт/м\textsuperscript{2}, итоговый около 68~мВт/м\textsuperscript{2}. По этому графику видно, как изменился поток. Согласие с измерениями проверяют на следующих графиках.
+
+\reportfigure{nikita/inverse-flux.png}{Начальный и итоговый базальный тепловой поток}{fig:05-inverse-flux}
+
+На втором графике \enquote{Well temperatures} для каждой скважины есть отдельная панель (рис.~\ref{fig:05-inverse-wells-temperature}). Чёрная точка обозначает измерение. Синяя линия показывает начальный прогноз, красная --- итоговый. Чтобы оценить изменение, сравните, какая линия проходит ближе к точке на той же глубине.
+
+\reportfigure{nikita/inverse-wells-temperature.png}{Сопоставление рассчитанных и измеренных температур}{fig:05-inverse-wells-temperature}
+
+На третьем графике \enquote{Temperature residuals (observed \ensuremath{-} calculated)} по горизонтальной оси показана разность между измеренной и рассчитанной температурой (рис.~\ref{fig:05-inverse-temperature-comparison}). Ноль означает совпадение. Правее нуля расчёт даёт более низкую температуру, левее --- более высокую. Серая полоса показывает пределы погрешности. Чтобы увидеть исходное отклонение, включите \enquote{Show initial residual}. Синий пунктир добавится к выбранной кривой.
+
+\reportfigure{nikita/inverse-temperature-comparison.png}{Невязки температуры до и после подбора потока}{fig:05-inverse-temperature-comparison}
+
+Четвёртый график \enquote{Well vitrinite reflectance} использует ту же схему сравнения, но по горизонтали отложена отражательная способность витринита в процентах (рис.~\ref{fig:05-inverse-wells-reflectance}). Сравните расчетные линии и черные точки на одинаковой глубине.
+
+\reportfigure{nikita/inverse-wells-reflectance.png}{Расчетная и измеренная отражательная способность витринита}{fig:05-inverse-wells-reflectance}
+
+Пятый график \enquote{Ro residuals (observed \ensuremath{-} calculated)} показывает разность в процентных пунктах (рис.~\ref{fig:05-inverse-ro-comparison}). Сопоставьте красную линию и синий пунктир с нулём и границами серой полосы. Улучшение в одной скважине может сопровождаться большим отклонением в другой, поэтому проверьте все панели. Флажок \enquote{Show initial residual} работает здесь так же, как на третьем графике.
+
+\reportfigure{nikita/inverse-ro-comparison.png}{Невязки отражательной способности витринита по скважинам}{fig:05-inverse-ro-comparison}
+
+    \item Чтобы открыть книги Excel, перейдите по пути из строки \enquote{Result:}. Папка \texttt{initial\_solution} содержит результаты с начальным потоком. Папка \texttt{final\_solution} содержит результаты с итоговым потоком. В каждой папке есть книга температуры, книга отражательной способности и \texttt{Heat\_Flow\_Basal.xlsx} с тепловым потоком.
+
+\end{enumerate}
+
+\FloatBarrier
+\subsection{Действия в интерфейсе}
+
+В табл.~\ref{tab:05-gui-controls} указано, где находятся команды, которые нужны после первого запуска.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Команды и элементы интерфейса}\label{tab:05-gui-controls}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{.23\linewidth}>{\raggedright\arraybackslash}p{.32\linewidth}>{\raggedright\arraybackslash}p{.39\linewidth}@{}}
+\toprule
+Что нужно сделать & Где найти & Что происходит \\
+\midrule
+Выбрать другой набор & \enquote{main}, список \enquote{Input data} & Программа использует выбранный набор при следующем запуске. \\
+Убрать набор из дерева & \enquote{Tree}, правый щелчок по строке набора, \enquote{Remove} & Набор исчезает из списков приложения. Файлы на диске сохраняются. \\
+Остановить активный запуск & \enquote{main}, кнопка \enquote{Stop} & В журнале появляется сообщение об остановке. Промежуточные файлы остаются для диагностики. \\
+Посмотреть время расчёта & Кнопка \enquote{Performance} у выбранного результата & Открывается статистика проверки, вычислений, экспорта и других этапов. \\
+Проверить значение на разрезе & \enquote{visualize}, указатель мыши над разрезом & Под графиком отображаются координата и глубина. Внутри пласта также видны его имя и значение свойства. \\
+Посмотреть историю свойства по глубине & \enquote{visualize}, красная линия и \enquote{Burial Plot} & Диаграмма показывает свойство и границы пластов по возрастам для выбранной координаты X. \\
+Открыть готовые книги без запуска & \enquote{Visualization}, кнопка \enquote{Choose a folder with data} & Программа перечисляет совместимые свойства и строит разрез для выбранной книги. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsubsection{Как задать узлы начального потока вручную}
+
+\begin{enumerate}
+
+    \item На странице \enquote{Inverse solver} выберите набор данных, задайте границы потока и установите \enquote{Manual nodes} в поле \enquote{\texttt{flux-start}}. Откройте \enquote{Edit flux nodes\ldots{}}. Пунктирные вертикали обозначают доступные возрасты из \texttt{Depth.xlsx}.
+
+    \item Щелкните по пунктиру, чтобы добавить узел в этом возрасте. Перетащите точку вверх или вниз, чтобы изменить поток. Для точного значения выделите точку и введите число в поле \enquote{Flux, mW/m\textsuperscript{2}}. Например, при 100~млн лет можно задать 75~мВт/м\textsuperscript{2} между крайними значениями 85 и 65~мВт/м\textsuperscript{2}.
+
+    \item Оставьте узлы на самом древнем и самом молодом возрасте. Проверьте, что значения лежат между \enquote{\texttt{flux-min}} и \enquote{\texttt{flux-max}} и не растут к современности. Чтобы удалить промежуточную точку, выберите её и нажмите \enquote{Remove node}. Нажмите \enquote{OK} и проверьте число узлов рядом с \enquote{Edit flux nodes\ldots{}}.
+
+\end{enumerate}
+
+Если профиль уже подготовлен в файле, выберите \enquote{CSV file} и укажите путь в поле \enquote{\texttt{flux-init-csv}}. Для предварительного подбора в одном вертикальном сечении включите \enquote{\texttt{flux-init-guess1d}}, укажите координату \enquote{\texttt{guess1d-x-coord}} и перечислите имена скважин через запятую в \enquote{\texttt{guess1d-well}}. Двумерный подбор затем учитывает весь набор наблюдений.
+
+\subsubsection{Как открыть готовый результат}
+
+В главном меню нажмите \enquote{Visualization}. Выберите готовый результат в \enquote{Viewing} или нажмите \enquote{Choose a folder with data} и укажите папку с книгами Excel. Если выбрана папка результата обратной задачи, просмотрщик открывает книги из \texttt{final\_solution}. Чтобы открыть начальные поля отдельно, укажите папку \texttt{initial\_solution}. На рис.~\ref{fig:05-standalone-overview} показан отдельный просмотр итогового поля.
+
+В этом окне можно менять свойство, возраст, положение линии сечения и режим профиля. Если у открытого результата обратной задачи сохранена история подбора, откройте \enquote{Additional graphs}. На этой вкладке доступны те же пять диагностических графиков, что и на странице \enquote{Inverse solver}.
+
+\reportfigure{nikita/standalone-overview.png}{Отдельный просмотр сохранённых полей}{fig:05-standalone-overview}

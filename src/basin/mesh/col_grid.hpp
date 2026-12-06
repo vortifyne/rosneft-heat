@@ -20,6 +20,7 @@ struct ColCell {
     double z_bottom = 0.0;
     std::optional<std::size_t> upward;
     std::optional<std::size_t> downward;
+    std::size_t maturity_top = 0; // The bottom material node follows immediately.
 
     [[nodiscard]] double width() const noexcept;
     [[nodiscard]] double height() const noexcept;
@@ -65,11 +66,12 @@ struct ColGrid {
     std::vector<VerticalBoundaryFace> basal_vertical_faces;
     std::vector<std::size_t> top_cells;
     std::vector<std::size_t> bottom_cells;
+    std::size_t maturity_node_count = 0;
 
     [[nodiscard]] double area() const noexcept;
 };
 
-// Rebuild contacts after the depths of material cells change, keeping indices.
+// Rebuild contacts while keeping indices. Each column lists cells from top to bottom.
 void rebuild_col_faces(ColGrid& grid);
 
 // Each geological boundary is replaced in a column by its exact mean depth on
@@ -82,7 +84,6 @@ namespace basin_detail {
 
 // Shared cell construction for epoch grids and static geometry snapshots.
 void append_column_cells(ColGrid& grid, std::size_t column, std::span<const int> layer_ids,
-                         std::span<const double> boundaries, std::span<const std::size_t> rows,
-                         double dz_min);
+                         std::span<const double> faces, std::span<const std::size_t> rows);
 
 } // namespace basin_detail

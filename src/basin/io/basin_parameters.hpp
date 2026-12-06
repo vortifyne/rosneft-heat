@@ -1,12 +1,13 @@
 #pragma once
 
-#include "basin/basin_problem.hpp"
-#include "numerics/algebra/vector.hpp"
+#include "basin/inverse/basin_parameter_space.hpp"
 
 #include <filesystem>
-#include <span>
 
-[[nodiscard]] Vector read_basin_parameters(const std::filesystem::path& path,
-                                           std::span<const BasinConfig> configs);
-void write_basin_parameters(const std::filesystem::path& path, std::span<const BasinConfig> configs,
-                            const Vector& parameters);
+inline constexpr double kMilliwattsPerWatt = 1000.0;
+
+[[nodiscard]] BasinParameterSpace read_basin_parameters(
+    const std::filesystem::path& path, double qmin = BasinParameterSpace::default_qmin,
+    double qmax = BasinParameterSpace::default_qmax);
+void write_basin_parameters(const std::filesystem::path& path,
+                            const BasinParameterSpace& space);

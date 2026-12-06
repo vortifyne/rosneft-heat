@@ -1,46 +1,12 @@
 #include "basin/io/basin_forward_options.hpp"
 
-#include <array>
 #include <cmath>
 #include <iomanip>
 #include <ostream>
 #include <stdexcept>
 #include <string>
-#include <utility>
 
-namespace {
-
-using MethodName = std::pair<std::string_view, LinearMethod>;
-constexpr std::array kMethods{MethodName{"lu", LinearMethod::lu},
-                              MethodName{"gmres", LinearMethod::gmres},
-                              MethodName{"bicgstab", LinearMethod::bicgstab}};
-using PcName = std::pair<std::string_view, Preconditioner>;
-constexpr std::array kPreconditioners{
-    PcName{"ilu", Preconditioner::ilu}, PcName{"ilu2", Preconditioner::ilu2},
-    PcName{"gamg", Preconditioner::gamg}, PcName{"boomeramg", Preconditioner::boomeramg}};
-using ReuseName = std::pair<std::string_view, PcReuse>;
-constexpr std::array kReuse{ReuseName{"none", PcReuse::none}, ReuseName{"step", PcReuse::step},
-                            ReuseName{"epoch", PcReuse::manual}};
-
-template <typename T, std::size_t N>
-T parse(std::string_view value, const std::array<std::pair<std::string_view, T>, N>& names) {
-    for (const auto& [name, setting] : names) {
-        if (name == value)
-            return setting;
-    }
-    throw std::invalid_argument("Unknown setting: " + std::string(value));
-}
-
-template <typename T, std::size_t N>
-std::string_view name(T value, const std::array<std::pair<std::string_view, T>, N>& names) {
-    for (const auto& [text, setting] : names) {
-        if (setting == value)
-            return text;
-    }
-    throw std::invalid_argument("Unknown solver setting");
-}
-
-double number(std::string_view value) {
+double parse_basin_number(std::string_view value) {
     std::size_t consumed = 0;
     const double result = std::stod(std::string(value), &consumed);
     if (consumed != value.size() || !std::isfinite(result)) {
@@ -49,61 +15,57 @@ double number(std::string_view value) {
     return result;
 }
 
-int iterations(std::string_view value) {
+int parse_basin_integer(std::string_view value, int minimum) {
     std::size_t consumed = 0;
     const int result = std::stoi(std::string(value), &consumed);
-    if (consumed != value.size() || result <= 0) {
-        throw std::invalid_argument("Expected a positive iteration limit");
+    if (consumed != value.size() || result < minimum) {
+        throw std::invalid_argument("Expected an integer >= " + std::to_string(minimum));
     }
     return result;
 }
 
-} // namespace
-
 void set_basin_forward_option(BasinForwardSettings& settings, std::string_view option,
                               std::string_view value) {
     if (option == "--dx")
-        settings.dx = number(value);
+        settings.dx = parse_basin_number(value);
     else if (option == "--dz")
-        settings.dz = number(value);
+        settings.dz = parse_basin_number(value);
     else if (option == "--dt-ma")
-        settings.dt_ma = number(value);
+        settings.dt_ma = parse_basin_number(value);
     else if (option == "--rdp-tol")
-        settings.rdp_tol = number(value);
-    else if (option == "--axis-rdp-tol")
-        settings.axis_rdp_tol = number(value);
-    else if (option == "--min-height")
-        settings.dz_min = number(value);
+        settings.rdp_tol = parse_basin_number(value);
+    else if (option == "--min-cell-height")
+        settings.dz_min = parse_basin_number(value);
     else if (option == "--snapshots") {
         if (value != "all" && value != "final")
             throw std::invalid_argument("Expected snapshots all or final");
         settings.intermediate_snapshots = value == "all";
-    } else if (option == "--linear-method")
-        settings.linear_solver.method = parse(value, kMethods);
-    else if (option == "--pc")
-        settings.linear_solver.preconditioner = parse(value, kPreconditioners);
-    else if (option == "--pc-reuse")
-        settings.pc_reuse = parse(value, kReuse);
-    else if (option == "--linear-rtol")
-        settings.linear.rtol = number(value);
+    } else if (option == "--fgmres-restart")
+        settings.linear.restart = parse_basin_integer(value, 1);
+    else if (option == "--ilu-level")
+        settings.linear_solver.ilu_level = parse_basin_integer(value, 0);
+    else if (option == "--pc") {
+        if (value != "ilu" && value != "gamg")
+            throw std::invalid_argument("Expected --pc ilu or gamg");
+        settings.linear_solver.preconditioner =
+            value == "gamg" ? PreconditionerType::gamg : PreconditionerType::ilu;
+    } else if (option == "--pc-reuse") {
+        if (value != "none" && value != "step")
+            throw std::invalid_argument("Expected --pc-reuse none or step");
+        settings.nonlinear.reuse_preconditioner = value == "step";
+    } else if (option == "--linear-rtol")
+        settings.linear.rtol = parse_basin_number(value);
     else if (option == "--linear-atol")
-        settings.linear.atol = number(value);
+        settings.linear.atol = parse_basin_number(value);
     else if (option == "--linear-maxiter")
-        settings.linear.maxiter = iterations(value);
+        settings.linear.maxiter = parse_basin_integer(value, 1);
     else if (option == "--nonlinear-rtol")
-        settings.nonlinear.rtol = number(value);
+        settings.nonlinear.rtol = parse_basin_number(value);
     else if (option == "--nonlinear-atol")
-        settings.nonlinear.atol = number(value);
+        settings.nonlinear.atol = parse_basin_number(value);
     else if (option == "--nonlinear-maxiter")
-        settings.nonlinear.maxiter = iterations(value);
-    else if (option == "--scheme") {
-        if (value == "linear")
-            settings.scheme = MultipointFluxScheme::linear;
-        else if (value == "nmpfa")
-            settings.scheme = MultipointFluxScheme::nonlinear_conservative;
-        else
-            throw std::invalid_argument("Unknown flux scheme");
-    } else
+        settings.nonlinear.maxiter = parse_basin_integer(value, 1);
+    else
         throw std::invalid_argument("Unknown option: " + std::string(option));
 }
 
@@ -113,18 +75,12 @@ void write_basin_forward_settings(std::ostream& output, const BasinForwardSettin
            << "dt_ma=" << settings.dt_ma << '\n'
            << "snapshots=" << (settings.intermediate_snapshots ? "all" : "final") << '\n'
            << "rdp_tol=" << settings.rdp_tol << '\n'
-           << "axis_rdp_tol=";
-    if (settings.axis_rdp_tol)
-        output << *settings.axis_rdp_tol;
-    else
-        output << "none";
-    output << '\n'
-           << "min_height=" << settings.dz_min << '\n'
-           << "scheme=" << (settings.scheme == MultipointFluxScheme::linear ? "linear" : "nmpfa")
-           << '\n'
-           << "linear_method=" << name(settings.linear_solver.method, kMethods) << '\n'
-           << "pc=" << name(settings.linear_solver.preconditioner, kPreconditioners) << '\n'
-           << "pc_reuse=" << name(settings.pc_reuse, kReuse) << '\n'
+           << "min_cell_height=" << settings.dz_min << '\n'
+           << "fgmres_restart=" << settings.linear.restart << '\n'
+           << "ilu_level=" << settings.linear_solver.ilu_level << '\n'
+           << "pc=" << (settings.linear_solver.preconditioner == PreconditionerType::gamg
+                              ? "gamg" : "ilu") << '\n'
+           << "pc_reuse=" << (settings.nonlinear.reuse_preconditioner ? "step" : "none") << '\n'
            << "linear_rtol=" << settings.linear.rtol << '\n'
            << "linear_atol=" << settings.linear.atol << '\n'
            << "linear_maxiter=" << settings.linear.maxiter << '\n'
