@@ -259,6 +259,58 @@ class ViewerHost(QtWidgets.QWidget):
         self.task.start(finish, failure, self.log)
 
 
+class InversePlotHost(QtWidgets.QWidget):
+    def __init__(self, log=lambda _: None):
+        super().__init__()
+        self._layout = QtWidgets.QVBoxLayout(self)
+        self.plots = None
+        self._directory = None
+        self._task = None
+        self._generation = 0
+        self._log = log
+
+    @property
+    def loading(self):
+        return self._task is not None
+
+    def cancel(self):
+        self._generation += 1
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+
+    def load(self, directory):
+        if self.plots is None:
+            from inverse_plots import InversePlots
+            self.plots = InversePlots()
+            self._layout.addWidget(self.plots)
+        if directory == self._directory:
+            return
+        self.cancel()
+        self._directory = directory
+        generation = self._generation
+        if directory is None:
+            self.plots.reset('Complete an inverse calculation to see its graphs.')
+            return
+
+        from inverse_results import InverseHistory
+        self.plots.reset('Loading inverse history…')
+
+        def complete(result):
+            if generation == self._generation:
+                self._task = None
+                self.plots.set_history(result)
+
+        def failed(error):
+            if generation == self._generation:
+                self._task = None
+                self.plots.reset(str(error))
+                self._log(str(error))
+
+        self._task = Task(lambda _emit, _cancelled: InverseHistory(directory))
+        self._task.start(complete, failed)
+
+
 class ModePage(QtWidgets.QWidget):
     def __init__(self, window, inverse=False):
         super().__init__()
@@ -388,6 +440,7 @@ class ModePage(QtWidgets.QWidget):
         visual_layout.addWidget(visual_frame)
         visual_inner = QtWidgets.QVBoxLayout(visual_frame); visual_inner.setContentsMargins(12, 12, 12, 12)
         self.viewer = ViewerHost(self.append_log)
+        self.history = None
         if inverse:
             self.views = QtWidgets.QTabWidget()
             organizer = QtWidgets.QWidget()
@@ -399,10 +452,8 @@ class ModePage(QtWidgets.QWidget):
             organizer_layout.addWidget(self.solution_choice, alignment=QtCore.Qt.AlignLeft)
             organizer_layout.addWidget(self.viewer, 1)
             self.views.addTab(organizer, 'Organizers’ visualizer')
-            self.plots = None
-            self._history_directory = None
-            self._history_task = None
-            self.views.addTab(QtWidgets.QWidget(), 'Additional graphs')
+            self.history = InversePlotHost(self.append_log)
+            self.views.addTab(self.history, 'Additional graphs')
             self.views.currentChanged.connect(self.tab_changed)
             visual_inner.addWidget(self.views, 1)
         else:
@@ -569,6 +620,7 @@ class ModePage(QtWidgets.QWidget):
         self.source_choice.remove_folder(directory)
         self.result_choice.remove_folder(directory)
         self.source_changed()
+        self.append_log(f'Unloaded folder: {directory}')
 
     @property
     def active(self):
@@ -619,45 +671,11 @@ class ModePage(QtWidgets.QWidget):
             organized = result and (directory / 'final_solution').is_dir()
             self.solution_choice.setVisible(organized)
             if self.views.currentIndex() == 1:
-                self._load_history(directory if result else None)
+                self.history.load(directory if result else None)
                 return
             if organized:
                 directory /= 'initial_solution' if self.solution_choice.currentIndex() == 1 else 'final_solution'
         self.viewer.load(directory, preferred='Temperature' if result else None)
-
-    def _load_history(self, directory):
-        if self.plots is None:
-            from inverse_plots import InversePlots
-            self.plots = InversePlots()
-            self.views.widget(1).setLayout(QtWidgets.QVBoxLayout())
-            self.views.widget(1).layout().addWidget(self.plots)
-        if directory == self._history_directory:
-            return
-        self._history_directory = directory
-        if directory is None:
-            self.plots.reset('Complete an inverse calculation to see its graphs.')
-            return
-        from inverse_results import InverseHistory
-        self.plots.reset('Loading inverse history…')
-
-        def complete(result):
-            if self._history_task is not task:
-                return
-            self._history_task = None
-            if directory == self._history_directory:
-                self.plots.set_history(result)
-
-        def failed(error):
-            if self._history_task is not task:
-                return
-            self._history_task = None
-            if directory == self._history_directory:
-                self.plots.reset(str(error))
-                self.append_log(str(error))
-
-        task = Task(lambda _emit, _cancelled: InverseHistory(directory))
-        self._history_task = task
-        task.start(complete, failed)
 
     def set_running(self, running):
         self.running = running
@@ -744,16 +762,38 @@ class StandalonePage(QtWidgets.QWidget):
         self.choice.currentIndexChanged.connect(self.load_selected)
         frame = QtWidgets.QFrame(); frame.setObjectName('panel')
         inner = QtWidgets.QVBoxLayout(frame); inner.setContentsMargins(12, 12, 12, 12)
-        self.viewer = ViewerHost(); inner.addWidget(self.viewer)
+        self.viewer = ViewerHost()
+        self.history = InversePlotHost()
+        self.views = QtWidgets.QTabWidget()
+        self.views.addTab(self.viewer, 'Organizers’ visualizer')
+        self.views.addTab(self.history, 'Additional graphs')
+        self.views.setTabVisible(1, False)
+        self.views.tabBar().hide()
+        self.views.currentChanged.connect(self.load_selected)
+        inner.addWidget(self.views)
         layout.addWidget(frame, 1)
         self.button = QtWidgets.QPushButton('Choose a folder\nwith data'); self.button.setFixedSize(170, 52)
         self.button.clicked.connect(self.pick_folder); layout.addWidget(self.button, 0, QtCore.Qt.AlignLeft)
 
     def load_selected(self):
-        if self.isVisible() and self.choice.currentData():
-            directory = Path(self.choice.currentData())
+        if not self.isVisible():
+            return
+        from inverse_results import find_history_directory
+        selected = self.choice.currentData()
+        directory = Path(selected) if selected else None
+        history_directory = find_history_directory(directory) if directory is not None else None
+        with QtCore.QSignalBlocker(self.views):
+            if history_directory is None:
+                self.views.setCurrentIndex(0)
+            self.views.setTabVisible(1, history_directory is not None)
+            self.views.tabBar().setVisible(history_directory is not None)
+        if self.views.currentIndex() == 1:
+            self.history.load(history_directory)
+        elif directory is not None:
             final = directory / 'final_solution'
             self.viewer.load(final if final.is_dir() else directory)
+        if history_directory is None and self.history.plots is not None:
+            self.history.load(None)
 
     def remove_directory(self, directory):
         self.viewer.discard(directory)
@@ -984,6 +1024,8 @@ class Window(QtWidgets.QWidget):
             viewer = page.viewer
             if viewer.task:
                 viewer.task.cancel()
+            if page.history is not None:
+                page.history.cancel()
         event.accept()
 
 

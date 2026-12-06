@@ -2,6 +2,24 @@
 from pathlib import Path
 
 
+def find_history_directory(directory):
+    """Find diagnostics for a run or one of its organized XLSX solution folders."""
+    directory = Path(directory)
+    root = directory.parent if directory.name in ('initial_solution', 'final_solution') else directory
+    internal = root / 'internal'
+    if internal.is_dir():
+        if all((internal / name).is_file()
+               for name in ('progress.csv', 'flux_history.csv', 'well_history.csv')):
+            return root
+        if root == directory:
+            return None
+    if not (directory / 'progress.csv').is_file():
+        return None
+    names = (('well_history.csv',) if (directory / 'flux_history.csv').is_file()
+             else ('initial_parameters.csv', 'parameters.csv', 'observations.csv'))
+    return directory if all((directory / name).is_file() for name in names) else None
+
+
 class InverseHistory:
     def __init__(self, directory):
         import numpy as np

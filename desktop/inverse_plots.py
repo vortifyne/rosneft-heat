@@ -5,7 +5,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 from PyQt5 import QtCore, QtWidgets
 
 SLIDES = ('Basal heat flux', 'Well temperatures', 'Temperature residuals (observed − calculated)',
@@ -16,6 +16,19 @@ INITIAL_COLOR = 'royalblue'
 FINAL_COLOR = 'firebrick'
 TRIAL_COLOR = 'forestgreen'
 ERROR_COLOR = '#d9dde1'
+
+
+class DiagnosticCanvas(FigureCanvasQTAgg):
+    def adjust_layout(self):
+        height = max(1, self.height())
+        bottom = min(0.4, max(0.24, 66 / height))
+        top = max(0.8, min(0.93, 1 - 25 / height))
+        self.figure.subplots_adjust(left=0.13, right=0.98, bottom=bottom, top=top,
+                                    wspace=0.23, hspace=0.6)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.adjust_layout()
 
 
 class InversePlots(QtWidgets.QWidget):
@@ -56,7 +69,7 @@ class InversePlots(QtWidgets.QWidget):
         self.stack.addWidget(self.message)
         for _ in SLIDES:
             figure = Figure(facecolor='#fcfcfc', layout='none')
-            self.stack.addWidget(FigureCanvasQTAgg(figure))
+            self.stack.addWidget(DiagnosticCanvas(figure))
         layout.addWidget(self.stack, 1)
 
         navigation = QtWidgets.QHBoxLayout()
@@ -128,7 +141,7 @@ class InversePlots(QtWidgets.QWidget):
         if redraw:
             figure = canvas.figure
             figure.clear()
-            figure.subplots_adjust(left=0.13, right=0.98, bottom=0.24, top=0.93, wspace=0.23, hspace=0.6)
+            canvas.adjust_layout()
             toggle = None
             if index == 0:
                 plot_flux(figure, self._history.flux, profile)
@@ -221,7 +234,7 @@ def plot_wells(figure, history, profile, kind, *, residual):
             axis.set_ylabel('Depth, m')
         axis.xaxis.set_major_locator(MaxNLocator(3, prune='both'))
         axis.tick_params(axis='x', labelsize='small')
-        axis.ticklabel_format(axis='x', useOffset=False)
+        axis.xaxis.set_major_formatter(StrMethodFormatter('{x:g}'))
         axis.grid(alpha=0.3)
     for axis in axes[wells.ngroups:]:
         axis.set_visible(False)

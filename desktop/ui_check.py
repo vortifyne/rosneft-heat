@@ -95,6 +95,11 @@ def attach(window, arguments):
                 assert len(viewer.plot_widget.items())>0
                 save('forward-visualize.png')
                 report['forward_viewer_properties']=viewer.properties
+                window.remove_source(forward_data.resolve())
+                page[0].flush_log()
+                assert f'Unloaded folder: {forward_data.resolve()}' in page[0].log.toPlainText().splitlines()
+                assert page[0].source_choice.findData(str(forward_data.resolve())) == -1
+                report['unload_log_checked']=True
                 window.title_bar.back.click();assert window.stack.currentWidget() is window.home
                 window.open_page('inverse');page[0]=window.pages['inverse']
                 page[0].add_directory(inverse_data)
@@ -134,8 +139,8 @@ def attach(window, arguments):
                 page[0].views.setCurrentIndex(1)
                 phase[0]='inverse-graphs'
             elif state=='inverse-graphs':
-                if page[0]._history_task is not None:return
-                plots=page[0].plots
+                if page[0].history.loading:return
+                plots=page[0].history.plots
                 assert plots.stack.currentIndex()==1, plots.message.text()
                 save('inverse-flux.png')
                 if plots.profile.count() > 1:
@@ -239,6 +244,32 @@ def attach(window, arguments):
                 assert page[0].viewer.viewer is not None
                 save('visualize-data.png')
                 report['organizer_renderer_embedded']=True
+                assert page[0].views.isTabVisible(1)
+                page[0].views.setCurrentIndex(1)
+                phase[0]='standalone-graphs'
+            elif state=='standalone-graphs':
+                if page[0].history.loading:return
+                plots=page[0].history.plots
+                assert plots.stack.currentIndex()==1, plots.message.text()
+                canvas_geometry=plots.stack.currentWidget().geometry()
+                for index in range(2, 6):
+                    plots.next.click()
+                    assert plots.stack.currentIndex()==index
+                    QtWidgets.QApplication.processEvents()
+                    assert plots.stack.currentWidget().geometry()==canvas_geometry
+                assert not plots.next.isEnabled()
+                save('standalone-residuals-ro.png')
+                page[0].choice.setCurrentIndex(page[0].choice.findData(str(forward_result)))
+                assert page[0].views.currentIndex()==0 and not page[0].views.isTabVisible(1)
+                assert plots.stack.currentIndex()==0
+                page[0].choice.add_folder(inverse_result / 'final_solution')
+                assert page[0].views.isTabVisible(1)
+                page[0].views.setCurrentIndex(1)
+                phase[0]='standalone-child'
+            elif state=='standalone-child':
+                if page[0].history.loading:return
+                assert page[0].history.plots.stack.currentIndex()==1
+                report['standalone_inverse_graphs_checked']=True
                 report['tree_input_files_checked']=True
                 finish()
         except Exception as error:finish(error)
