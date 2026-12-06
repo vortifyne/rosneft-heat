@@ -15,6 +15,30 @@
 
 \end{itemize}
 
+Исходные файлы расчётного ядра перечислены в табл.~\ref{tab:03-solver-files}. Двумерная модель и её дискретизация выделены в \texttt{src/basin}, а численные процедуры, которые используются также в одномерном расчёте, находятся в \texttt{src/numerics}.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Структура расчётного ядра}\label{tab:03-solver-files}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{.43\linewidth}>{\raggedright\arraybackslash}p{.53\linewidth}@{}}
+\toprule
+Файл или каталог & Назначение \\
+\midrule
+\texttt{src/apps/\allowbreak{}basin\_forward/main.cpp}, \texttt{src/apps/\allowbreak{}basin\_inverse/main.cpp} & Точки входа прямого и обратного расчётов, разбор параметров запуска. \\
+\texttt{src/basin/geometry}, \texttt{src/basin/mesh} & Описание геологических конфигураций, упрощение границ, построение сеток и перенос полей. \\
+\texttt{src/basin/physics}, \texttt{src/basin/discretization} & Теплофизические свойства, модель EASY\%Ro, аппроксимация потоков и сборка дискретной системы. \\
+\texttt{src/basin/forward}, \texttt{src/basin/inverse} & Интегрирование по эпохам и вычисление чувствительностей, параметризация потока и формирование невязок. \\
+\texttt{src/basin/io} & Чтение подготовленных данных, запись полей, снимков сетки и статистики. \\
+\texttt{src/basin\_1d} & Расчёт на вертикальном разрезе и подбор начального потока для двумерной задачи. \\
+\texttt{src/numerics} & Неявная схема Эйлера, итерации Пикара, линейные решатели и методы оптимизации. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Для хранения векторов и разреженных матриц используется Eigen. Из PETSc/TAO~\cite{petscManual} используются POUNDERS и прямо-двойственный метод внутренней точки \texttt{TAOPDIPM}, которым решается квадратичная подзадача Гаусса--Ньютона. При наличии MUMPS в сборке PETSc через него решаются линейные системы этой подзадачи. В собственной реализации FGMRES предобуславливатель ILU строится средствами PETSc. Для разреженного LU-разложения, в частности при решении систем с несколькими правыми частями в DDM, используется UMFPACK из SuiteSparse~\cite{umfpack2004}.
+
+В одномерной задаче трёхдиагональные системы решаются собственной реализацией немонотонной прогонки с выбором ведущего элемента по Самарскому и Николаеву~\cite[гл.~II, \S~2.4]{samarskiiNikolaev1978}, размещённой в \texttt{external/robust-tdma}. Упрощение границ методом RDP реализовано в \texttt{src/basin/geometry/\allowbreak{}basin\_geometry\_rdp.cpp}.
+
 Главный объект прямой задачи связывает отдельные части расчета. Сначала он получает набор геологических конфигураций, то есть описаний бассейна в заданные моменты времени. Для интервалов между ними он подготавливает описание расчётных сеток и операции переноса полей. Затем рассчитывает начальное стационарное поле температуры и проходит по временным шагам. Временные шаги выполняются по неявной схеме Эйлера, а возникающие системы нелинейных уравнений решаются методом Пикара. По найденному полю температуры модель обновляет накопленный ход реакций и вычисляет отражательную способность витринита Ro. При переходе между эпохами решатель переносит температуру и состояние реакций на новую сетку.
 
 Для каждого пробного профиля потока программа запускает прямой расчёт. Затем она сравнивает прогнозы в скважинах с измерениями и учитывает регуляризацию. Оптимизатор использует эти данные для выбора следующего профиля. Описание геометрии, сеток эпох и интерполяции в точки наблюдений готовится один раз и переиспользуется. Начальная стационарная температура вычисляется для текущего потока, поскольку зависит от него. Перед двумерным подбором можно включить предварительный подбор в одномерном вертикальном сечении. Он использует наблюдения выбранных скважин и даёт начальный профиль для двумерной задачи. Двумерный подбор затем использует весь набор наблюдений. На рис.~\ref{fig:03-solver-workflow} показаны этапы запуска и цикл подбора базального теплового потока.
@@ -73,7 +97,7 @@
 \midrule
 \texttt{dx}, \texttt{dz}, \texttt{min-\allowbreak{}cell-\allowbreak{}height} & Задают целевые шаги сетки по горизонтали и вертикали и минимальную высоту ячейки. \\
 \texttt{rdp-\allowbreak{}tol}, \texttt{dt-\allowbreak{}ma} & Задают допуск упрощения границ пластов в метрах и максимальный шаг по времени в миллионах лет. \\
-\texttt{pc}, \texttt{ilu-\allowbreak{}level}, \texttt{pc-\allowbreak{}reuse}, \texttt{fgmres-\allowbreak{}restart} & Управляют типом и настройками предобусловливателя, частотой его обновления и перезапуском линейного решателя. \\
+\texttt{pc}, \texttt{ilu-\allowbreak{}level}, \texttt{pc-\allowbreak{}reuse}, \texttt{fgmres-\allowbreak{}restart} & Управляют типом и настройками предобуславливателя, частотой его обновления и перезапуском линейного решателя. \\
 \texttt{linear-\allowbreak{}rtol}, \texttt{linear-\allowbreak{}atol}, \texttt{linear-\allowbreak{}maxiter} и соответствующие nonlinear-* & Задают относительный допуск, абсолютный допуск и предел итераций для каждого решателя. \\
 \texttt{snapshots}, \texttt{flux-\allowbreak{}csv} & Определяют, какие снимки полей сохранить, и позволяют задать историю базального потока из файла CSV. \\
 \bottomrule
@@ -243,8 +267,6 @@
 \texttt{desktop/\allowbreak{}ui.py} & Создает страницы, принимает настройки, выводит журнал и открывает результаты. \\
 \texttt{desktop/\allowbreak{}pipeline.py}, \texttt{desktop/\allowbreak{}inverse\_\allowbreak{}pipeline.py} & Управляют этапами запуска. Второй файл добавляет проверки и параметры обратной задачи. \\
 \texttt{tools/\allowbreak{}prepare\_\allowbreak{}basin\_\allowbreak{}input.py} & Преобразует входные книги Excel в данные для расчетного ядра. \\
-\texttt{src/\allowbreak{}apps/\allowbreak{}basin\_\allowbreak{}forward/\allowbreak{}main.cpp}, \texttt{src/\allowbreak{}apps/\allowbreak{}basin\_\allowbreak{}inverse/\allowbreak{}main.cpp} & Принимают параметры запуска и передают работу прямому или обратному решателю. \\
-\texttt{src/\allowbreak{}basin/\allowbreak{}forward/\allowbreak{}}, \texttt{src/\allowbreak{}basin/\allowbreak{}inverse/\allowbreak{}} & Содержат прямой расчет, вычисление невязок и подбор истории потока. \\
 \texttt{tools/\allowbreak{}export\_\allowbreak{}basin\_\allowbreak{}results.py} & Записывает рассчитанные поля и потоки в книги Excel. \\
 \texttt{desktop/\allowbreak{}viewer\_\allowbreak{}data.py}, \texttt{desktop/\allowbreak{}organizer\_\allowbreak{}viewer.py} & Читают совместимые книги и строят разрезы, профили и диаграммы погружения. \\
 \texttt{desktop/\allowbreak{}inverse\_\allowbreak{}results.py}, \texttt{desktop/\allowbreak{}inverse\_\allowbreak{}plots.py} & Читают историю подбора и строят пять диагностических графиков. \\
