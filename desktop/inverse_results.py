@@ -63,10 +63,10 @@ class InverseHistory:
         self._profile_ranges = ranges.groupby(['kind', 'well']).agg({
             'profile_min': 'min', 'profile_max': 'max',
             'residual_min': 'min', 'residual_max': 'max',
-        })
+        }).to_dict('index')
         self._selected_residual_ranges = ranges[wells.profile != 'initial'].groupby(['kind', 'well']).agg({
             'residual_min': 'min', 'residual_max': 'max',
-        })
+        }).to_dict('index')
 
     def wells(self, profile):
         return self._wells.iloc[self._profile_rows[profile]]
@@ -75,4 +75,5 @@ class InverseHistory:
         ranges = self._selected_residual_ranges if residual and not include_initial else self._profile_ranges
         lower = 'residual_min' if residual else 'profile_min'
         upper = 'residual_max' if residual else 'profile_max'
-        return tuple(ranges.loc[(kind, well), [lower, upper]])
+        limits = ranges[kind, well]
+        return limits[lower], limits[upper]

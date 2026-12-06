@@ -11,8 +11,9 @@ from collections import OrderedDict
 
 import numpy as np
 from PyQt5 import QtWidgets, QtCore, QtGui
-import pyqtgraph as pg
 from pyqtgraph.functions import arrayToQPath
+
+from plot_theme import pg
 
 
 # -----------------------------------------------------------------------

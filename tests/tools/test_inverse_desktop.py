@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'desktop'))
-from inverse_pipeline import check_linear_start, check_nodes, validate_options
+from inverse_pipeline import check_linear_start, check_nodes, flux_bounds, validate_options
 
 
 class InverseOptions(unittest.TestCase):
@@ -32,6 +32,10 @@ class InverseOptions(unittest.TestCase):
         for average in ('39', '71'):
             with self.subTest(average=average), self.assertRaises(ValueError):
                 check_linear_start({'flux-init-aver': average, 'flux-init-diff': '20'}, 30, 80)
+
+    def test_flux_bounds_reject_an_overflowing_range(self):
+        with self.assertRaisesRegex(ValueError, 'flux range'):
+            flux_bounds({'flux-min': '-1.7e308', 'flux-max': '1.7e308'})
 
     def test_manual_nodes_must_follow_configuration_ages(self):
         ages = (200, 187.5, 0)

@@ -8,14 +8,11 @@ import sys
 import threading
 
 from PyQt5 import QtCore, QtGui, QtWidgets
-import pyqtgraph as pg
 import pipeline
 import inverse_pipeline
 from directory_picker import portal_directory
 from profile_view import ProfileButton
 
-BG = '#111111'
-pg.setConfigOptions(background=BG, foreground='#dddddd', useOpenGL=False)
 MODE_NAMES = {'forward': 'Forward solver', 'inverse': 'Inverse solver', 'viewer': 'Visualization'}
 STYLE = '''
 QWidget#window { background: transparent; }
@@ -194,10 +191,19 @@ class ViewerHost(QtWidgets.QWidget):
         self.clear()
 
     def load(self, directory, preferred=None):
-        directory = Path(directory).resolve()
-        signature = (str(directory), tuple((path.name, path.stat().st_size, path.stat().st_mtime_ns)
-                     for path in sorted(directory.glob('*.xlsx')) if not path.name.startswith('~$')))
-        if self.directory == signature and (self.viewer is not None or self.task is not None):
+        from viewer_data import workbook_paths
+
+        try:
+            directory = Path(directory).resolve()
+            files = []
+            for path in workbook_paths(directory):
+                stat = path.stat()
+                files.append((path.name, stat.st_size, stat.st_mtime_ns))
+            signature = (str(directory), tuple(files))
+        except OSError as error:
+            signature = None
+            signature_error = str(error)
+        if signature is not None and self.directory == signature and (self.viewer is not None or self.task is not None):
             return
         if self.task:
             self.task.cancel()
@@ -239,6 +245,9 @@ class ViewerHost(QtWidgets.QWidget):
             self.layout.addWidget(text)
             self.log(str(error))
 
+        if signature is None:
+            failure(signature_error)
+            return
         if signature in self.cache:
             finish(self.cache[signature])
             return
@@ -404,7 +413,7 @@ class ModePage(QtWidgets.QWidget):
             for key in ('flux-start', 'flux-init-guess1d'):
                 self.editors[key].currentIndexChanged.connect(self._update_inverse_fields)
             for key in ('flux-min', 'flux-max'):
-                self.editors[key].textChanged.connect(self._update_inverse_fields)
+                self.editors[key].textChanged.connect(self._update_linear_defaults)
         self.run_name = QtWidgets.QLineEdit()
         self.run_name.setPlaceholderText('Automatic name')
         fields.addRow('Result name suffix', self.run_name)
@@ -508,8 +517,12 @@ class ModePage(QtWidgets.QWidget):
         self._edit_nodes_button.setEnabled(self.active is not None and not self.running and self._age_task is None)
         count = len(self._manual_nodes.get(self.active, ()))
         self._edit_nodes_button.setText(f'Edit flux nodes… ({count})' if count else 'Edit flux nodes…')
+        self._update_linear_defaults()
+
+    def _update_linear_defaults(self):
+        options = {key: self.editors[key].text() for key in ('flux-min', 'flux-max')}
         try:
-            bounds = inverse_pipeline.flux_bounds(self.values())
+            bounds = inverse_pipeline.flux_bounds(options)
         except ValueError:
             placeholders = ('Midpoint of bounds', '40% of range')
         else:
@@ -936,11 +949,14 @@ class Window(QtWidgets.QWidget):
             self.shell.style().unpolish(self.shell)
             self.shell.style().polish(self.shell)
             self.shell.update()
+            for handle in self.handles:
+                handle.setVisible(not expanded)
         qt = QtCore.Qt
+        if expanded:
+            self.mask_timer.stop()
+            self.stack.clearMask()
+            return
         for handle in self.handles:
-            handle.setVisible(not expanded)
-            if expanded:
-                continue
             edges = handle.edges
             horizontal = edges & (qt.LeftEdge | qt.RightEdge)
             vertical = edges & (qt.TopEdge | qt.BottomEdge)
@@ -950,12 +966,7 @@ class Window(QtWidgets.QWidget):
             x = self.width() - width if edges & qt.RightEdge else 0
             y = self.height() - height if edges & qt.BottomEdge else 0
             handle.setGeometry(x, y, width, height)
-            handle.raise_()
-        if expanded:
-            self.mask_timer.stop()
-            self.stack.clearMask()
-        else:
-            self.mask_timer.start(0)
+        self.mask_timer.start(0)
 
     def apply_stack_mask(self):
         if self.isMaximized() or self.isFullScreen():

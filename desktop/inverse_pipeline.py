@@ -83,6 +83,8 @@ def flux_bounds(options):
     lower, upper = (finite_number(key, options[key]) for key in ('flux-min', 'flux-max'))
     if lower >= upper:
         raise ValueError('flux-min must be less than flux-max.')
+    if not math.isfinite(upper - lower):
+        raise ValueError('The flux range is too large.')
     return lower, upper
 
 

@@ -1,9 +1,9 @@
 """Edit initial flux values on the fixed configuration ages from Depth.xlsx."""
 import numpy as np
-import pyqtgraph as pg
 from PyQt5 import QtCore, QtWidgets
 
 from inverse_pipeline import check_nodes, finite_number
+from plot_theme import pg
 
 
 class FluxEditor(QtWidgets.QDialog):
@@ -17,6 +17,7 @@ class FluxEditor(QtWidgets.QDialog):
         self._selected = None
         self._drag_offset = None
         self._plot = pg.PlotWidget()
+        self._plot.setMinimumHeight(180)
         self._plot.setLabel('bottom', 'Age', units='Ma')
         self._plot.setLabel('left', 'Basal heat flux, mW/m²')
         self._plot.setMouseEnabled(x=False, y=False)
@@ -25,8 +26,10 @@ class FluxEditor(QtWidgets.QDialog):
         self._plot.invertX()
         self._plot.setRange(xRange=(ages[-1], ages[0]), yRange=bounds, padding=0.05)
         pen = pg.mkPen('#808080', style=QtCore.Qt.DashLine)
-        for age in ages:
-            self._plot.addItem(pg.InfiniteLine(pos=age, angle=90, pen=pen), ignoreBounds=True)
+        visible_flux = self._plot.getViewBox().viewRange()[1]
+        guides = pg.PlotCurveItem(np.repeat(ages, 2), np.tile(visible_flux, len(ages)),
+                                  pen=pen, connect='pairs')
+        self._plot.addItem(guides, ignoreBounds=True)
         self._line = self._plot.plot(pen='#7aa2ff', symbol='o', symbolBrush='#7aa2ff', symbolSize=8)
         self._marker = self._plot.plot(pen=None, symbol='o', symbolSize=12,
                                       symbolBrush='#f6bc53', symbolPen=None)
